@@ -19,11 +19,14 @@ import {
   XCircle, // Ícono para Rechazar
   MessageSquare, // Ícono para el Modal de comentarios
   AlertTriangle, // Ícono para alerta de rechazo
+  BarChart3,
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
 import toast from "react-hot-toast";
 import { PhotoGallery } from "~/components/PhotoGallery";
 import { PropertyForm } from "~/components/PropertyForm";
+import { ComparablesManager } from "~/components/ComparablesManager";
+import { GenerateReportModal } from "~/components/GenerateReportModal";
 
 export const Route = createFileRoute("/properties/$propertyId/")({
   component: PropertyDetailPage,
@@ -34,9 +37,10 @@ function PropertyDetailPage() {
   const navigate = useNavigate();
   const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
-  const [activeTab, setActiveTab] = useState<"details" | "photos" | "report">(
-    "details",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "details" | "photos" | "comparables" | "report"
+  >("details");
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
 
@@ -53,19 +57,6 @@ function PropertyDetailPage() {
   const propertyQuery = useQuery(
     trpc.getProperty.queryOptions({
       propertyId: parseInt(propertyId),
-    }),
-  );
-
-  const generateReportMutation = useMutation(
-    trpc.generateReport.mutationOptions({
-      onSuccess: () => {
-        toast.success("¡Reporte generado exitosamente!");
-        propertyQuery.refetch();
-        setActiveTab("report");
-      },
-      onError: (error: any) => {
-        toast.error(error.message || "Error al generar el reporte");
-      },
     }),
   );
 
@@ -147,8 +138,7 @@ function PropertyDetailPage() {
 
   const handleGenerateReport = () => {
     if (!property) return;
-    toast.loading("Generando reporte con IA...", { duration: 2000 });
-    generateReportMutation.mutate({ propertyId: property.id });
+    setShowGenerateModal(true);
   };
 
   const handleUpdateProperty = (data: any) => {
@@ -373,20 +363,12 @@ function PropertyDetailPage() {
               {!report && property.status === "DRAFT" && !showForm && (
                 <button
                   onClick={handleGenerateReport}
-                  disabled={generateReportMutation.isPending}
                   className="flex transform items-center space-x-2 rounded-lg bg-gradient-to-r from-purple-600 to-pink-600 px-6 py-3 font-semibold text-white transition-all hover:scale-105 hover:from-purple-700 hover:to-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {generateReportMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      <span>Generando...</span>
-                    </>
-                  ) : (
-                    <>
+                  <>
                       <Sparkles className="h-5 w-5" />
-                      <span>Generar Reporte con IA</span>
+                      <span>Generar Informe</span>
                     </>
-                  )}
                 </button>
               )}
 
@@ -437,6 +419,20 @@ function PropertyDetailPage() {
             >
               <FileText className="h-4 w-4" />
               <span>Fotos ({property.photos.length})</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("comparables");
+                setShowForm(false);
+              }}
+              className={`flex items-center space-x-2 border-b-2 px-1 pb-4 font-semibold transition-colors ${
+                activeTab === "comparables"
+                  ? "border-blue-600 text-blue-600"
+                  : "border-transparent text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
+              <span>Comparables ({property.comparables.length})</span>
             </button>
             {report && (
               <button
@@ -650,6 +646,8 @@ function PropertyDetailPage() {
             propertyStatus={property.status}
             onPhotosChange={() => propertyQuery.refetch()}
           />
+        ) : activeTab === "comparables" ? (
+          <ComparablesManager propertyId={property.id} />
         ) : activeTab === "report" && report ? (
           <div className="space-y-6">
             {/* Flujo de Aprobación */}
@@ -858,6 +856,18 @@ function PropertyDetailPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {showGenerateModal && (
+        <GenerateReportModal
+          propertyId={property.id}
+          onClose={() => setShowGenerateModal(false)}
+          onGenerated={() => {
+            setShowGenerateModal(false);
+            void propertyQuery.refetch();
+            setActiveTab("report");
+          }}
+        />
       )}
     </DashboardLayout>
   );

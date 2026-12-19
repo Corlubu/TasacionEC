@@ -15,6 +15,7 @@ import {
   Upload,
   Users,
   Inbox, // 👈 Nuevo ícono para la bandeja
+  SlidersHorizontal,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -57,6 +58,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       name: "Gestión de Equipo",
       href: "/admin/users",
       icon: Users,
+    });
+    navigation.push({
+      name: "Tablas Paramétricas",
+      href: "/admin/parameters",
+      icon: SlidersHorizontal,
     });
   }
 
