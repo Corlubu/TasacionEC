@@ -12,6 +12,11 @@ export const s3Client = new S3Client({
   region: process.env.S3_REGION || "us-east-1",
   endpoint: endpoint,
   forcePathStyle: true, // Vital para Supabase
+  // El AWS SDK v3 reciente añade por defecto un checksum CRC32 (del cuerpo vacío)
+  // a las URLs prefirmadas; al subir el archivo real el servidor responde
+  // "BadDigest". Solo se calcula cuando la operación lo exige.
+  requestChecksumCalculation: "WHEN_REQUIRED",
+  responseChecksumValidation: "WHEN_REQUIRED",
   credentials: {
     // Busca las llaves S3 primero, si no están busca las de MINIO
     accessKeyId:
