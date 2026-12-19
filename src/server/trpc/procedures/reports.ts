@@ -1,145 +1,29 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { Prisma, ValuationObject } from "@prisma/client";
+import { protectedProcedure, roleProcedure, isReviewer } from "../main";
+import { checkReportTransition } from "~/server/valuation/reportWorkflow";
 import { db } from "~/server/db";
-import { generateText, generateObject } from "ai";
-import { google } from "@ai-sdk/google";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
+import { generateText } from "ai";
+import { reportModel } from "~/server/ai";
+import {
+  calculateDepreciation,
+  depreciatedValue,
+  determineTotalUsefulLife,
+  DEPRECIATION_METHODS,
+  CONSERVATION_TO_HEIDECKE,
+  HEIDECKE_COEFFICIENTS,
+} from "~/server/valuation/depreciation";
 import crypto from "crypto";
 
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
-
-// ========== DEPRECIATION CALCULATION FUNCTIONS ==========
-
-/**
- * Calculate depreciation using the Ross-Heidecke method
- * Formula: D = (Edad / Vida Útil Total) × (1 + (Edad / Vida Útil Total)) × Factor Estado × 0.5
- */
-function calculateRossHeideckeDepreciation(
-  chronologicalAge: number,
-  totalUsefulLife: number,
-  conservationState: string,
-): { depreciationPercent: number; remainingUsefulLife: number } {
-  // State factors based on conservation state
-  const stateFactors: Record<string, number> = {
-    EXCELLENT: 0.0, // 0% depreciation factor
-    GOOD: 0.32, // 32% depreciation factor
-    REGULAR: 0.5, // 50% depreciation factor
-    POOR: 0.72, // 72% depreciation factor
-    VERY_POOR: 0.9, // 90% depreciation factor
-  };
-
-  const stateFactor = stateFactors[conservationState] || 0.5;
-
-  // Prevent division by zero
-  if (totalUsefulLife === 0) {
-    return { depreciationPercent: 100, remainingUsefulLife: 0 };
-  }
-
-  const ageRatio = chronologicalAge / totalUsefulLife;
-
-  // Ross-Heidecke formula
-  const depreciationPercent = Math.min(
-    100,
-    ageRatio * (1 + ageRatio) * stateFactor * 50,
-  );
-
-  // Calculate remaining useful life considering both age and conservation state
-  const effectiveAge = chronologicalAge * (1 + stateFactor);
-  const remainingUsefulLife = Math.max(0, totalUsefulLife - effectiveAge);
-
-  return {
-    depreciationPercent: Math.round(depreciationPercent * 100) / 100,
-    remainingUsefulLife: Math.round(remainingUsefulLife * 100) / 100,
-  };
-}
-
-/**
- * Calculate depreciation using the Fitto-Corvini method
- * Formula: D = [1 - ((Vida Útil Remanente / Vida Útil Total)^2)] × 100
- */
-function calculateFittoCorviniDepreciation(
-  chronologicalAge: number,
-  totalUsefulLife: number,
-  conservationState: string,
-): { depreciationPercent: number; remainingUsefulLife: number } {
-  // State adjustment factors for effective age
-  const stateAdjustments: Record<string, number> = {
-    EXCELLENT: 0.8, // Property ages 20% slower
-    GOOD: 1.0, // Normal aging
-    REGULAR: 1.2, // Property ages 20% faster
-    POOR: 1.5, // Property ages 50% faster
-    VERY_POOR: 2.0, // Property ages twice as fast
-  };
-
-  const stateAdjustment = stateAdjustments[conservationState] || 1.0;
-
-  // Calculate effective age considering conservation state
-  const effectiveAge = chronologicalAge * stateAdjustment;
-
-  // Prevent division by zero
-  if (totalUsefulLife === 0) {
-    return { depreciationPercent: 100, remainingUsefulLife: 0 };
-  }
-
-  const remainingUsefulLife = Math.max(0, totalUsefulLife - effectiveAge);
-  const remainingRatio = remainingUsefulLife / totalUsefulLife;
-
-  // Fitto-Corvini formula
-  const depreciationPercent = Math.min(
-    100,
-    (1 - Math.pow(remainingRatio, 2)) * 100,
-  );
-
-  return {
-    depreciationPercent: Math.round(depreciationPercent * 100) / 100,
-    remainingUsefulLife: Math.round(remainingUsefulLife * 100) / 100,
-  };
-}
-
-/**
- * Determine total useful life based on property type and construction quality
- */
-function determineTotalUsefulLife(
-  propertyType: string,
-  structureType?: string,
-  conservationState?: string,
-): number {
-  // Base useful life by property type (years)
-  const baseUsefulLife: Record<string, number> = {
-    HOUSE: 50,
-    APARTMENT: 60,
-    COMMERCIAL: 40,
-    LAND: 0, // Land doesn't depreciate
-    INDUSTRIAL: 35,
-  };
-
-  let usefulLife = baseUsefulLife[propertyType] || 50;
-
-  // Adjust based on structure type
-  if (structureType === "REINFORCED_CONCRETE") {
-    usefulLife += 10;
-  } else if (structureType === "STEEL") {
-    usefulLife += 5;
-  } else if (structureType === "WOOD") {
-    usefulLife -= 10;
-  } else if (structureType === "ADOBE" || structureType === "BAHAREQUE") {
-    usefulLife -= 15;
-  }
-
-  return Math.max(20, usefulLife); // Minimum 20 years
+// valuationRequest.valuationObject es texto libre; solo se guarda en el informe
+// si corresponde a un valor del enum.
+function toValuationObject(
+  value: string | null | undefined,
+): ValuationObject | undefined {
+  return value && value in ValuationObject
+    ? (value as ValuationObject)
+    : undefined;
 }
 
 /**
@@ -182,23 +66,20 @@ async function calculateAdditionalWorksValue(propertyId: number): Promise<{
 
 // ========== TRPC PROCEDURES ==========
 
-export const generateReport = baseProcedure
+export const generateReport = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
-      depreciationMethod: z
-        .enum(["Ross-Heidecke", "Fitto-Corvini", "Lineal"])
-        .default("Ross-Heidecke"),
+      depreciationMethod: z.enum(DEPRECIATION_METHODS).default("Ross-Heidecke"),
       // Optional: Manual overrides for valuation
-      cadastralValue: z.number().optional(),
-      estimatedMonthlyRent: z.number().optional(),
-      operatingExpensesPercent: z.number().optional(), // As percentage of gross income
-      capitalizationRate: z.number().optional(), // As percentage
+      cadastralValue: z.number().nonnegative().optional(),
+      estimatedMonthlyRent: z.number().nonnegative().optional(),
+      operatingExpensesPercent: z.number().min(0).max(100).optional(), // As percentage of gross income
+      capitalizationRate: z.number().gt(0).max(100).optional(), // As percentage
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Get property with all related data
     const property = await db.property.findUnique({
@@ -319,10 +200,6 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5):
 
 Escribe en español, tono profesional, adecuado para documentación bancaria. Sé específico y analítico, referenciando los datos proporcionados.`;
 
-      const { text: environmentDescription } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: environmentPrompt,
-      });
 
       // ========== GENERATE TECHNICAL DESCRIPTION WITH GRANULAR SPECIFICATIONS ==========
       const technicalPrompt = `You are a professional real estate appraiser writing for a bank valuation report in Ecuador (complying with Superintendencia de Bancos regulations).
@@ -444,10 +321,6 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5):
 
 Escribe en español, tono profesional, adecuado para documentación bancaria. Sé minucioso y analítico.`;
 
-      const { text: technicalDescription } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: technicalPrompt,
-      });
 
       // ========== CALCULATE VALUES ==========
 
@@ -469,39 +342,26 @@ Escribe en español, tono profesional, adecuado para documentación bancaria. S�
 
       // Calculate depreciation using selected method
       const age = property.yearBuilt
-        ? new Date().getFullYear() - property.yearBuilt
+        ? Math.max(0, new Date().getFullYear() - property.yearBuilt)
         : 0;
       const totalUsefulLife = determineTotalUsefulLife(
         property.type,
-        property.structureType || undefined,
-        property.conservationState || undefined,
+        property.structureType,
+        property.masonryType,
       );
 
-      let depreciationResult;
-      if (input.depreciationMethod === "Ross-Heidecke") {
-        depreciationResult = calculateRossHeideckeDepreciation(
-          age,
-          totalUsefulLife,
-          property.conservationState || "REGULAR",
-        );
-      } else if (input.depreciationMethod === "Fitto-Corvini") {
-        depreciationResult = calculateFittoCorviniDepreciation(
-          age,
-          totalUsefulLife,
-          property.conservationState || "REGULAR",
-        );
-      } else {
-        // Linear depreciation (fallback)
-        const depreciationRate = age > 5 ? Math.min((age - 5) * 0.05, 0.5) : 0;
-        depreciationResult = {
-          depreciationPercent: depreciationRate * 100,
-          remainingUsefulLife: Math.max(0, totalUsefulLife - age),
-        };
-      }
+      const depreciationResult = calculateDepreciation({
+        method: input.depreciationMethod,
+        chronologicalAge: age,
+        totalUsefulLife,
+        conservationState: property.conservationState,
+      });
 
-      const depreciationAmount =
-        constructionCostBase * (depreciationResult.depreciationPercent / 100);
-      const constructionCost = constructionCostBase - depreciationAmount;
+      const { depreciationAmount, currentValue: constructionCost } =
+        depreciatedValue(
+          constructionCostBase,
+          depreciationResult.depreciationPercent,
+        );
 
       // 3. ADDITIONAL WORKS VALUE
       const additionalWorksResult = await calculateAdditionalWorksValue(
@@ -567,12 +427,12 @@ Escribe en español, tono profesional, adecuado para documentación bancaria. S�
           depreciationPercent: depreciationResult.depreciationPercent,
           remainingUsefulLife: depreciationResult.remainingUsefulLife,
         },
-        conservationStateFactors: {
-          EXCELLENT: 0.0,
-          GOOD: 0.32,
-          REGULAR: 0.5,
-          POOR: 0.72,
-          VERY_POOR: 0.9,
+        heidecke: {
+          conservationState: property.conservationState ?? "REGULAR",
+          conservationToHeidecke: CONSERVATION_TO_HEIDECKE,
+          coefficients: HEIDECKE_COEFFICIENTS,
+          appliedCoefficient: depreciationResult.heideckeCoefficient ?? null,
+          rossFactor: depreciationResult.rossFactor ?? null,
         },
         marketData: {
           comparablesCount: property.comparables.length,
@@ -701,10 +561,17 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5 y Numeral 3.5.6)
 
 Escribe en español, tono profesional, adecuado para documentación bancaria.`;
 
-      const { text: valueJustification } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: justificationPrompt,
-      });
+
+      // Las tres redacciones son independientes entre sí: se piden en paralelo.
+      const [
+        { text: environmentDescription },
+        { text: technicalDescription },
+        { text: valueJustification },
+      ] = await Promise.all([
+        generateText({ model: reportModel, prompt: environmentPrompt }),
+        generateText({ model: reportModel, prompt: technicalPrompt }),
+        generateText({ model: reportModel, prompt: justificationPrompt }),
+      ]);
 
       // Generate document hash
       const reportData = {
@@ -730,8 +597,9 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
         where: { id: report.id },
         data: {
           status: "DRAFT",
-          valuationObject:
-            property.valuationRequest?.valuationObject || undefined,
+          valuationObject: toValuationObject(
+            property.valuationRequest?.valuationObject,
+          ),
           marketValue,
           costValue,
           incomeValue,
@@ -780,11 +648,19 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
       return updatedReport;
     } catch (error) {
       console.error("🚨 ERROR FATAL AL GENERAR REPORTE CON IA:", error);
-      // Update report status to failed
-      await db.valuationReport.update({
-        where: { id: report.id },
+      // Antes el informe quedaba como DRAFT vacío y parecía válido. Se elimina
+      // el registro incompleto y se deja constancia en la bitácora.
+      await db.valuationReport.delete({ where: { id: report.id } });
+      await db.auditLog.create({
         data: {
-          status: "DRAFT",
+          userId,
+          action: "REPORT_GENERATION_FAILED",
+          entity: "ValuationReport",
+          entityId: report.id,
+          propertyId: input.propertyId,
+          metadata: JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          }),
         },
       });
 
@@ -795,15 +671,14 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
     }
   });
 
-export const getReport = baseProcedure
+export const getReport = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       reportId: z.number(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const report = await db.valuationReport.findUnique({
       where: { id: input.reportId },
@@ -833,23 +708,16 @@ export const getReport = baseProcedure
     }
 
     // Verify access
-    if (report.userId !== userId) {
-      const user = await db.user.findUnique({ where: { id: userId } });
-      if (user?.role !== "ADMIN" && user?.role !== "SUPERVISOR") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Access denied",
-        });
-      }
+    if (report.userId !== userId && !isReviewer(ctx.user)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
     }
 
     return report;
   });
 
-export const getReports = baseProcedure
+export const getReports = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       status: z
         .enum([
           "GENERATING",
@@ -863,8 +731,8 @@ export const getReports = baseProcedure
       offset: z.number().default(0),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const where: any = { userId };
     if (input.status) {
@@ -895,61 +763,85 @@ export const getReports = baseProcedure
   });
 
 // 🚨 NUEVA FUNCIÓN PARA EL FLUJO DE APROBACIÓN
-export const updateReportStatus = baseProcedure
+export const updateReportStatus = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       reportId: z.number(),
       status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"]),
-      rejectionReason: z.string().optional().nullable(),
+      rejectionReason: z.string().max(5000).optional().nullable(),
     }),
   )
-  .mutation(async ({ input }) => {
-    // 1. Validamos quién es el usuario
-    const userId = await getUserIdFromToken(input.token);
-
-    // 2. Actualizamos el estado del reporte y guardamos el comentario si fue rechazado
-    const updatedReport = await db.valuationReport.update({
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
       where: { id: input.reportId },
-      data: {
-        status: input.status,
-        rejectionReason: input.rejectionReason,
-      },
+      select: { id: true, userId: true, status: true, propertyId: true },
     });
 
-    // 3. Dejamos huella en la bitácora de auditoría (Audit Log)
-    await db.auditLog.create({
-      data: {
-        userId,
-        action: `REPORT_${input.status}`,
-        entity: "ValuationReport",
-        entityId: input.reportId,
-        reportId: input.reportId,
-        metadata: JSON.stringify({ reason: input.rejectionReason }),
-      },
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+
+    const check = checkReportTransition({
+      actor: ctx.user,
+      authorId: report.userId,
+      from: report.status,
+      to: input.status,
+      rejectionReason: input.rejectionReason,
     });
+    if (!check.ok) {
+      throw new TRPCError({ code: check.code, message: check.message });
+    }
 
-    return updatedReport;
-  });
-// 4. Bandeja de entrada para Supervisores y Administradores
-export const getPendingReviews = baseProcedure
-  .input(z.object({ token: z.string() }))
-  .query(async ({ input }) => {
-    // 1. Verificamos quién hace la petición
-    const userId = await getUserIdFromToken(input.token);
-    const currentUser = await db.user.findUnique({ where: { id: userId } });
+    const now = new Date();
+    const data: Prisma.ValuationReportUpdateInput = { status: input.status };
+    if (input.status === "APPROVED") {
+      data.approvedAt = now;
+      data.approvedBy = ctx.user.id;
+      data.rejectedAt = null;
+      data.rejectionReason = null;
+    } else if (input.status === "REJECTED") {
+      data.rejectedAt = now;
+      data.rejectionReason = input.rejectionReason!.trim();
+    } else if (input.status === "PENDING_APPROVAL") {
+      // Al reenviar se conserva el último motivo de rechazo como historial en
+      // la bitácora, pero se limpia del informe.
+      data.rejectionReason = null;
+    }
 
-    // 2. Bloqueamos a los Peritos normales
-    if (currentUser?.role !== "ADMIN" && currentUser?.role !== "SUPERVISOR") {
+    // Actualización condicionada al estado leído para evitar carreras entre
+    // dos revisores que actúan a la vez.
+    const result = await db.valuationReport.updateMany({
+      where: { id: report.id, status: report.status },
+      data: data as Prisma.ValuationReportUpdateManyMutationInput,
+    });
+    if (result.count === 0) {
       throw new TRPCError({
-        code: "FORBIDDEN",
-        message: "Acceso denegado. Solo Supervisores o Administradores.",
+        code: "CONFLICT",
+        message: "El informe cambió de estado mientras tanto. Recarga la página.",
       });
     }
 
-    // 3. Traemos TODOS los reportes pendientes de la empresa
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: `REPORT_${input.status}`,
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        changes: JSON.stringify({ from: report.status, to: input.status }),
+        metadata: JSON.stringify({ reason: input.rejectionReason ?? null }),
+      },
+    });
+
+    return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+  });
+// 4. Bandeja de entrada para Supervisores y Administradores
+export const getPendingReviews = roleProcedure("ADMIN", "SUPERVISOR")
+  .query(async ({ ctx }) => {
+    // Pendientes de toda la empresa, excepto los propios (no se auto-aprueban).
     return db.valuationReport.findMany({
-      where: { status: "PENDING_APPROVAL" },
+      where: { status: "PENDING_APPROVAL", userId: { not: ctx.user.id } },
       include: {
         property: {
           select: {

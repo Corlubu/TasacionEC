@@ -109,7 +109,7 @@ Prisma → PostgreSQL → AuditLog
 
 **Mejoras Futuras:**
 - Integración con API de Cámara de la Construcción
-- Métodos de depreciación avanzados (Ross-Heidecke, Fitto-Corvini)
+- Métodos de depreciación: Ross-Heidecke y Lineal (Fitto-Corvini pendiente de cargar la tabla oficial)
 - Ajustes por calidad de materiales
 - Costos de mantenimiento correctivo/defectivo
 
