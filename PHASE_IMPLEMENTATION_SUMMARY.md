@@ -457,7 +457,8 @@ GOOGLE_CLOUD_PROJECT=<project-id>  # ⚠️ Crítico para OCR
 - **Exportación a Excel** de informes (sin datos personales del cliente).
 - **Endurecimiento**: límite de intentos de login (5 por correo / 20 por IP en
   15 min), un solo `bcryptjs`, migración base `prisma/migrations/0_init`
-  (bases existentes: `pnpm prisma migrate resolve --applied 0_init`), y
+  (bases existentes, una vez: `pnpm db:push` y luego
+  `pnpm prisma migrate resolve --applied 0_init`), y
   service worker que ya no cachea respuestas de la API.
 - **Pendiente**: integraciones con catastros municipales y SGR (servicios externos).
 

@@ -339,7 +339,7 @@ docker-compose up -d  # PostgreSQL + SeaweedFS
 
 5. **Migrar base de datos**
 ```bash
-pnpm db:migrate   # bases previas: pnpm prisma migrate resolve --applied 0_init
+pnpm db:migrate   # bases previas (una vez): pnpm db:push && pnpm prisma migrate resolve --applied 0_init
 ```
 
 6. **Iniciar aplicación**

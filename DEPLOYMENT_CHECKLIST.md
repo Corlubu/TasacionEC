@@ -87,8 +87,10 @@ docker-compose up -d postgres
 # Aplicar migraciones versionadas (prisma/migrations)
 pnpm db:migrate
 
-# Bases creadas antes con `db push`: marcar la migración base como aplicada
-# una sola vez y luego ejecutar `pnpm db:migrate` normalmente.
+# Bases creadas antes con `db push` (una sola vez): primero llevar el esquema
+# al estado actual y luego marcar la migración base como aplicada. Después,
+# usar `pnpm db:migrate` normalmente.
+#   pnpm db:push
 #   pnpm prisma migrate resolve --applied 0_init
 
 # Verificar extensión PostGIS
