@@ -62,7 +62,7 @@ jobs:
     - name: Setup database
       env:
         DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_test
-      run: pnpm db:push
+      run: pnpm db:migrate
 
   build:
     name: Build and Push Docker Image

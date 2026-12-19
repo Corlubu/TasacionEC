@@ -437,6 +437,32 @@ GOOGLE_CLOUD_PROJECT=<project-id>  # ⚠️ Crítico para OCR
 
 ---
 
+## 🧭 Fase 4 (2026): cumplimiento, revisión y operación
+
+- **Textos de IA revisables**: el perito edita entorno, descripción técnica y
+  justificación antes de enviar (`updateReportTexts`, auditado con el texto previo;
+  recalcula el hash del documento).
+- **Envío a revisión con declaraciones**: revisión de textos e independencia
+  obligatorias (`declarations` en `updateReportStatus`).
+- **Vigencia del avalúo**: `validityMonths` por plantilla (12 por defecto);
+  `validUntil` se fija al aprobar y se muestra en PDF y verificación pública.
+- **Registro de la Propiedad y NEC-15**: certificado, fecha, registro, gravámenes;
+  zona sísmica (I–VI) y tipo de suelo (A–F) con advertencias en el PDF.
+- **Consentimiento LOPDP**: obligatorio para generar el informe si hay datos
+  personales del cliente; se guarda fecha, método, quién y versión del texto.
+- **Panel SLA de supervisión** (`/reviews`): pendientes vencidos, tasa de rechazo,
+  tiempos medios por perito/revisor. Variable `REVIEW_SLA_HOURS` (48 por defecto).
+- **Agenda de inspecciones** (`/agenda`): semana, conflictos con margen de 15 min,
+  reprogramar/completar/no asistió, exportación `.ics`.
+- **Exportación a Excel** de informes (sin datos personales del cliente).
+- **Endurecimiento**: límite de intentos de login (5 por correo / 20 por IP en
+  15 min), un solo `bcryptjs`, migración base `prisma/migrations/0_init`
+  (bases existentes: `pnpm prisma migrate resolve --applied 0_init`), y
+  service worker que ya no cachea respuestas de la API.
+- **Pendiente**: integraciones con catastros municipales y SGR (servicios externos).
+
+---
+
 ## 📧 Soporte
 
 Para preguntas sobre la implementación:

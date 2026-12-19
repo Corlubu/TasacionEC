@@ -19,6 +19,7 @@ import {
   Inbox, // 👈 Nuevo ícono para la bandeja
   SlidersHorizontal,
   FileStack,
+  CalendarDays,
   UserCog,
 } from "lucide-react";
 import { useState } from "react";
@@ -39,6 +40,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
     { name: "Propiedades", href: "/properties", icon: Home },
     { name: "Nueva Captura", href: "/capture", icon: Camera },
+    { name: "Agenda", href: "/agenda", icon: CalendarDays },
     { name: "Importar Propiedades", href: "/properties/import", icon: Upload },
     { name: "Reportes", href: "/reports", icon: FileText },
     { name: "Análisis Geoespacial", href: "/geospatial", icon: Map },

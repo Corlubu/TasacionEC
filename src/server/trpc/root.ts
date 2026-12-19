@@ -12,6 +12,9 @@ import * as additionalWorks from "./procedures/additionalWorks";
 import * as users from "./procedures/users";
 import * as comparables from "./procedures/comparables";
 import * as valuationParams from "./procedures/valuationParams";
+import * as supervision from "./procedures/supervision";
+import * as appointments from "./procedures/appointments";
+import * as exportsProcedures from "./procedures/exports";
 
 export const appRouter = createTRPCRouter({
   // Authentication
@@ -85,6 +88,16 @@ export const appRouter = createTRPCRouter({
   requestSignedPdfUpload: reports.requestSignedPdfUpload,
   confirmSignedPdf: reports.confirmSignedPdf,
   getReportVersions: reports.getReportVersions,
+  updateReportTexts: reports.updateReportTexts,
+  // Supervisión (SLA) y exportación
+  getReviewMetrics: supervision.getReviewMetrics,
+  exportReportsXlsx: exportsProcedures.exportReportsXlsx,
+  // Agenda de inspecciones
+  createAppointment: appointments.createAppointment,
+  listAppointments: appointments.listAppointments,
+  updateAppointment: appointments.updateAppointment,
+  getAppointmentIcs: appointments.getAppointmentIcs,
+  listAssignableAppraisers: appointments.listAssignableAppraisers,
 
   // PDF Generation
   generatePDF: pdf.generatePDF,

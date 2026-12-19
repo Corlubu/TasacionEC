@@ -1,80 +1,60 @@
-const CACHE_NAME = 'tasacionec-v1';
+// v2: la versión anterior servía desde la caché TODAS las peticiones GET,
+// incluidas las de la API: los datos quedaban congelados y, en un equipo
+// compartido, otro usuario podía ver respuestas del anterior. Al activarse,
+// esta versión borra esa caché.
+const CACHE_NAME = 'tasacionec-v2';
 const OFFLINE_URL = '/offline.html';
 
-const ASSETS_TO_CACHE = [
-  '/',
-  '/offline.html',
-  '/manifest.json',
-];
+const ASSETS_TO_CACHE = ['/offline.html', '/manifest.json'];
 
-// Install event - cache assets
+// Recursos estáticos que sí pueden guardarse (no contienen datos del usuario).
+const STATIC_PATH = /^\/(_build\/assets\/|assets\/|icons?\/|favicon|manifest\.json$|offline\.html$)|\.(?:js|css|woff2?|png|svg|ico|webp)$/;
+// Nunca se guardan: API, autenticación, verificación ni el servidor de desarrollo.
+const NEVER_CACHE = /^\/(trpc|api|verify|@vite|@id|node_modules|_build\/@)/;
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log('Opened cache');
-      return cache.addAll(ASSETS_TO_CACHE);
-    })
-  );
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS_TO_CACHE)));
   self.skipWaiting();
 });
 
-// Activate event - clean up old caches
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
-            console.log('Deleting old cache:', cacheName);
-            return caches.delete(cacheName);
-          }
-        })
-      );
-    })
+    caches
+      .keys()
+      .then((names) => Promise.all(names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))))
+      .then(() => self.clients.claim()),
   );
-  self.clients.claim();
 });
 
-// Fetch event - serve from cache, fallback to network
 self.addEventListener('fetch', (event) => {
-  // Skip cross-origin requests
-  if (!event.request.url.startsWith(self.location.origin)) {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (NEVER_CACHE.test(url.pathname)) return; // red directa
+
+  // Páginas: siempre de la red; sin conexión, la página offline.
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(() => caches.match(OFFLINE_URL)));
     return;
   }
 
-  // Skip non-GET requests
-  if (event.request.method !== 'GET') {
-    return;
-  }
-
-  event.respondWith(
-    caches.match(event.request).then((response) => {
-      if (response) {
-        return response;
-      }
-
-      return fetch(event.request).then((response) => {
-        // Don't cache if not a valid response
-        if (!response || response.status !== 200 || response.type !== 'basic') {
+  // Recursos estáticos: red primero (para no quedar con una versión vieja
+  // tras un despliegue) y caché como respaldo sin conexión.
+  if (STATIC_PATH.test(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
           return response;
-        }
-
-        // Clone the response
-        const responseToCache = response.clone();
-
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, responseToCache);
-        });
-
-        return response;
-      }).catch(() => {
-        // Return offline page for navigation requests
-        if (event.request.mode === 'navigate') {
-          return caches.match(OFFLINE_URL);
-        }
-      });
-    })
-  );
+        })
+        .catch(() => caches.match(request)),
+    );
+  }
+  // Todo lo demás va a la red sin intervención.
 });
 
 // Background sync for offline data

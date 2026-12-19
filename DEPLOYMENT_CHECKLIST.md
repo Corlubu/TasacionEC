@@ -84,8 +84,12 @@ BASE_URL=https://<dominio-publico>  # ⚠️ REQUERIDO en producción: se imprim
 # Iniciar servicios con Docker Compose
 docker-compose up -d postgres
 
-# Aplicar schema de Prisma
-pnpm db:push
+# Aplicar migraciones versionadas (prisma/migrations)
+pnpm db:migrate
+
+# Bases creadas antes con `db push`: marcar la migración base como aplicada
+# una sola vez y luego ejecutar `pnpm db:migrate` normalmente.
+#   pnpm prisma migrate resolve --applied 0_init
 
 # Verificar extensión PostGIS
 docker-compose exec postgres psql -U postgres -d app -c "SELECT PostGIS_version();"
@@ -271,7 +275,7 @@ git push origin main
 
 # Verificar en GitHub Actions
 # El pipeline ejecutará:
-# 1. Tests (typecheck, lint, db:push)
+# 1. Tests (typecheck, lint, db:migrate)
 # 2. Build (Docker image)
 # 3. Deploy (Kubernetes)
 ```

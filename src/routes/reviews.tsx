@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect } from "react";
 import toast from "react-hot-toast";
+import { ReviewSlaPanel, slaBadge } from "~/components/ReviewSlaPanel";
 
 export const Route = createFileRoute("/reviews")({
   component: ReviewsInboxPage,
@@ -39,6 +40,8 @@ function ReviewsInboxPage() {
   const pendingQuery = useQuery(
     trpc.getPendingReviews.queryOptions(),
   );
+  const metricsQuery = useQuery(trpc.getReviewMetrics.queryOptions({ days: 30 }));
+  const slaHours = metricsQuery.data?.slaHours ?? 48;
 
   const formatCurrency = (val: number | null | undefined) => {
     if (!val) return "$0";
@@ -72,6 +75,8 @@ function ReviewsInboxPage() {
           </p>
         </div>
 
+        <ReviewSlaPanel />
+
         {/* Lista de Reportes Pendientes */}
         {reports.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white py-24">
@@ -101,8 +106,19 @@ function ReviewsInboxPage() {
                     <span>•</span>
                     <span>
                       Enviado el{" "}
-                      {new Date(report.updatedAt).toLocaleDateString("es-EC")}
+                      {new Date(report.submittedAt ?? report.updatedAt).toLocaleString("es-EC", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
                     </span>
+                    {(() => {
+                      const b = slaBadge(report.submittedAt, slaHours);
+                      return b ? (
+                        <span className={`rounded-md px-2 py-0.5 text-xs font-medium ${b.cls}`}>
+                          {b.text}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
 
                   <h3 className="mt-2 text-xl font-bold text-gray-900">

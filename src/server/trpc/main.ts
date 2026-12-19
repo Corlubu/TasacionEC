@@ -10,6 +10,7 @@ import {
   sessionCookieHeader,
   clearSessionCookieHeader,
 } from "~/server/auth/jwt";
+import { clientIp } from "~/server/auth/loginLimits";
 
 export type SessionUser = {
   id: number;
@@ -24,6 +25,8 @@ export type Context = {
   setSession: (token: string) => void;
   /** Cierra la sesión del navegador. */
   clearSession: () => void;
+  /** IP del cliente (para limitar intentos de inicio de sesión). */
+  ip: string | null;
 };
 
 /**
@@ -45,15 +48,16 @@ export async function createContext({
   const clearSession = () =>
     resHeaders?.append("Set-Cookie", clearSessionCookieHeader(secure));
 
+  const ip = clientIp(req);
   const token = getRequestToken(req);
   const userId = token ? verifyToken(token) : null;
-  if (userId === null) return { user: null, setSession, clearSession };
+  if (userId === null) return { user: null, setSession, clearSession, ip };
 
   const user = await db.user.findUnique({
     where: { id: userId },
     select: { id: true, email: true, name: true, role: true },
   });
-  return { user, setSession, clearSession };
+  return { user, setSession, clearSession, ip };
 }
 
 const t = initTRPC.context<Context>().create({

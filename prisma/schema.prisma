@@ -229,6 +229,9 @@ model User {
   valuationReports ValuationReport[]
   auditLogs        AuditLog[]
   reportTemplates  ReportTemplate[]
+
+  appointments        InspectionAppointment[] @relation("AppointmentAppraiser")
+  createdAppointments InspectionAppointment[] @relation("AppointmentCreator")
 }
 
 /// Textos institucionales del informe (alcance, condiciones limitantes,
@@ -243,6 +246,7 @@ model ReportTemplate {
   limitingConditions String            @db.Text // una condición por línea
   certificationText  String            @db.Text
   footerText         String?           @db.Text
+  validityMonths     Int               @default(12) // Vigencia del avalúo desde su aprobación
   isDefault          Boolean           @default(false)
   active             Boolean           @default(true)
   createdById        Int
@@ -283,6 +287,15 @@ model ValuationRequest {
   // Request Metadata
   requestDate  DateTime  @default(now())
   requiredDate DateTime? // Fecha límite de entrega
+
+  // ========== CONSENTIMIENTO LOPDP ==========
+  // Constancia de que el titular autorizó el tratamiento de sus datos
+  // personales (Ley Orgánica de Protección de Datos Personales, art. 8).
+  dataConsentGiven   Boolean   @default(false)
+  dataConsentAt      DateTime?
+  dataConsentBy      String? // Nombre de quien otorga el consentimiento
+  dataConsentMethod  String? // "WRITTEN", "DIGITAL", "BANK_FORM"
+  dataConsentVersion String? // Versión del texto de consentimiento aceptado
 
   // Relations
   propertyId Int      @unique
@@ -426,6 +439,17 @@ model Property {
   hasLiens           Boolean @default(false)
   hasEncumbrances    Boolean @default(false)
 
+  // Certificado del Registro de la Propiedad (historia de dominio y gravámenes)
+  registryCertificateNumber String?
+  registryCertificateDate   DateTime?
+  registryOffice            String? // Registro de la Propiedad del cantón
+  liensDetails              String?   @db.Text // Detalle de gravámenes/limitaciones
+
+  // Peligro sísmico según NEC-SE-DS (NEC-15): zona I–VI (factor Z) y tipo de
+  // perfil de suelo A–F.
+  necSeismicZone String?
+  necSoilType    String?
+
   // ========== SBS COMPLIANCE FIELDS (Anexo 1, Sección 3) ==========
   // Régimen de propiedad
   propertyRegime PropertyRegime?
@@ -481,6 +505,7 @@ model Property {
   valuationReports ValuationReport[]
   riskAssessments  RiskAssessment[]
   additionalWorks  AdditionalWork[]
+  appointments     InspectionAppointment[]
   auditLogs        AuditLog[]
 }
 
@@ -700,6 +725,15 @@ model ValuationReport {
   signedAt      DateTime?
   signedById    Int?
 
+  // ========== DECLARACIONES DEL PERITO AL ENVIAR A REVISIÓN ==========
+  submittedAt            DateTime? // Último envío a revisión (base del SLA)
+  textsReviewedAt        DateTime? // El perito revisó los textos redactados por IA
+  textsEditedAt          DateTime? // Última edición manual de los textos
+  independenceDeclaredAt DateTime? // Declaración de independencia e imparcialidad
+
+  // Vigencia del avalúo: se fija al aprobar (aprobación + meses de vigencia)
+  validUntil DateTime?
+
   // Audit Trail
   generatedAt     DateTime?
   approvedAt      DateTime?
@@ -842,3 +876,45 @@ model AuditLog {
 // USING GIST (ST_MakePoint(longitude, latitude));
 //
 // Note: This cannot be done via prisma db push and must be executed separately.
+
+enum AppointmentStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+/// Agenda de inspecciones de campo.
+model InspectionAppointment {
+  id              Int               @id @default(autoincrement())
+  propertyId      Int
+  property        Property          @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  appraiserId     Int
+  appraiser       User              @relation("AppointmentAppraiser", fields: [appraiserId], references: [id])
+  createdById     Int
+  createdBy       User              @relation("AppointmentCreator", fields: [createdById], references: [id])
+  scheduledAt     DateTime
+  durationMinutes Int               @default(60)
+  status          AppointmentStatus @default(SCHEDULED)
+  contactName     String?
+  contactPhone    String?
+  notes           String?           @db.Text
+  completedAt     DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([appraiserId, scheduledAt])
+  @@index([propertyId])
+}
+
+/// Intentos de inicio de sesión, para limitar ataques de fuerza bruta.
+model LoginAttempt {
+  id        Int      @id @default(autoincrement())
+  email     String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}

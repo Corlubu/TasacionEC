@@ -30,6 +30,9 @@ const envSchema = z.object({
   S3_BUCKET: z.string().default("property-photos"),
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
+
+  // Plazo objetivo (horas) para que un supervisor resuelva un informe enviado.
+  REVIEW_SLA_HOURS: z.coerce.number().int().positive().default(48),
 });
 
 export const env = envSchema.parse(process.env);

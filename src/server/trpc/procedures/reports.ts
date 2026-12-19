@@ -23,6 +23,12 @@ import {
 } from "~/server/valuation/seal";
 import { snapshotFromTemplate } from "~/server/valuation/templates";
 import {
+  DEFAULT_VALIDITY_MONTHS,
+  computeValidUntil,
+  consentIssue,
+  submissionIssues,
+} from "~/server/valuation/compliance";
+import {
   deleteObject,
   getObjectBuffer,
   putObject,
@@ -65,6 +71,39 @@ async function pickTemplate(
 }
 
 /** Último informe aprobado y vigente de la propiedad (base de una revisión). */
+/**
+ * Huella (SHA-256) de los datos del informe. Se recalcula cuando el perito
+ * corrige los textos, para que el hash siempre describa lo que se revisa.
+ */
+export function computeDocumentHash(r: {
+  propertyId: number;
+  marketValue: number | null;
+  costValue: number | null;
+  incomeValue: number | null;
+  cadastralValue: number | null | undefined;
+  realizationValue: number | null;
+  finalValue: number | null;
+  environmentDescription: string | null;
+  technicalDescription: string | null;
+  valueJustification: string | null;
+  parametersSnapshot: unknown;
+}): string {
+  const reportData = {
+    propertyId: r.propertyId,
+    marketValue: r.marketValue,
+    costValue: r.costValue,
+    incomeValue: r.incomeValue,
+    cadastralValue: r.cadastralValue,
+    realizationValue: r.realizationValue,
+    finalValue: r.finalValue,
+    environmentDescription: r.environmentDescription,
+    technicalDescription: r.technicalDescription,
+    valueJustification: r.valueJustification,
+    parametersSnapshot: r.parametersSnapshot,
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(reportData)).digest("hex");
+}
+
 function currentApprovedReport(propertyId: number) {
   return db.valuationReport.findFirst({
     where: { propertyId, status: "APPROVED", supersededAt: null },
@@ -101,6 +140,12 @@ export const generateReport = protectedProcedure
         code: "FORBIDDEN",
         message: "Property not found or access denied",
       });
+    }
+
+    // LOPDP: sin consentimiento registrado no se procesan datos personales.
+    const consent = consentIssue(property.valuationRequest, property.legalOwner);
+    if (consent) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: consent });
     }
 
     // El cálculo se valida antes de llamar a la IA: si faltan tarifas, los
@@ -453,8 +498,7 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
         generateText({ model: reportModel, prompt: justificationPrompt }),
       ]);
 
-      // Generate document hash
-      const reportData = {
+      const documentHash = computeDocumentHash({
         propertyId: property.id,
         marketValue,
         costValue,
@@ -466,11 +510,7 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
         technicalDescription,
         valueJustification,
         parametersSnapshot,
-      };
-      const documentHash = crypto
-        .createHash("sha256")
-        .update(JSON.stringify(reportData))
-        .digest("hex");
+      });
 
       // Update report
       const updatedReport = await db.valuationReport.update({
@@ -657,12 +697,101 @@ export const getReports = protectedProcedure
   });
 
 // 🚨 NUEVA FUNCIÓN PARA EL FLUJO DE APROBACIÓN
+const narrativeText = z.string().trim().min(50, "Cada texto debe tener al menos 50 caracteres.").max(20000);
+
+/**
+ * El perito corrige los textos que redactó la IA antes de enviarlos a
+ * revisión. Solo el autor, y solo en borrador o rechazado. Se recalcula el
+ * hash, se descarta el PDF de trabajo anterior y se deja constancia.
+ */
+export const updateReportTexts = protectedProcedure
+  .input(
+    z.object({
+      reportId: z.number(),
+      environmentDescription: narrativeText,
+      technicalDescription: narrativeText,
+      valueJustification: narrativeText,
+    }),
+  )
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({ where: { id: input.reportId } });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Solo el perito autor puede editar los textos del informe.",
+      });
+    }
+    if (report.status !== "DRAFT" && report.status !== "REJECTED") {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Solo se pueden editar los textos de un informe en borrador o rechazado.",
+      });
+    }
+
+    const fields = ["environmentDescription", "technicalDescription", "valueJustification"] as const;
+    const changed = fields.filter((f) => (report[f] ?? "") !== input[f]);
+    if (!changed.length) return report;
+
+    const documentHash = computeDocumentHash({ ...report, ...input });
+    const now = new Date();
+    const result = await db.valuationReport.updateMany({
+      where: { id: report.id, status: report.status },
+      data: {
+        environmentDescription: input.environmentDescription,
+        technicalDescription: input.technicalDescription,
+        valueJustification: input.valueJustification,
+        documentHash,
+        textsEditedAt: now,
+        // La revisión declarada antes de esta edición deja de valer.
+        textsReviewedAt: null,
+        pdfKey: null,
+      },
+    });
+    if (result.count === 0) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "El informe cambió de estado mientras tanto. Recarga la página.",
+      });
+    }
+
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: "REPORT_TEXTS_EDITED",
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        changes: JSON.stringify(
+          Object.fromEntries(
+            changed.map((f) => [
+              f,
+              // Se conserva el texto anterior (p. ej. el original de la IA)
+              // como evidencia de lo que el perito corrigió.
+              { before: report[f] ?? "", afterLength: input[f].length },
+            ]),
+          ),
+        ),
+        metadata: JSON.stringify({ previousHash: report.documentHash, documentHash }),
+      },
+    });
+
+    return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+  });
+
 export const updateReportStatus = protectedProcedure
   .input(
     z.object({
       reportId: z.number(),
       status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"]),
       rejectionReason: z.string().max(5000).optional().nullable(),
+      /** Obligatorias al enviar a revisión. */
+      declarations: z
+        .object({ textsReviewed: z.boolean(), independence: z.boolean() })
+        .optional(),
     }),
   )
   .mutation(async ({ input, ctx }) => {
@@ -690,6 +819,10 @@ export const updateReportStatus = protectedProcedure
       return approveAndSeal(report.id, ctx.user.id);
     }
     if (input.status === "PENDING_APPROVAL") {
+      const issues = submissionIssues(input.declarations);
+      if (issues.length) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: issues.join(" ") });
+      }
       // Una revisión preparada sobre una versión que ya fue reemplazada quedó
       // desactualizada: hay que generarla de nuevo sobre la vigente.
       const full = await db.valuationReport.findUniqueOrThrow({
@@ -723,6 +856,9 @@ export const updateReportStatus = protectedProcedure
       // Al reenviar se conserva el último motivo de rechazo como historial en
       // la bitácora, pero se limpia del informe.
       data.rejectionReason = null;
+      data.submittedAt = now;
+      data.textsReviewedAt = now;
+      data.independenceDeclaredAt = now;
     }
 
     // Actualización condicionada al estado leído para evitar carreras entre
@@ -747,7 +883,10 @@ export const updateReportStatus = protectedProcedure
         reportId: report.id,
         propertyId: report.propertyId,
         changes: JSON.stringify({ from: report.status, to: input.status }),
-        metadata: JSON.stringify({ reason: input.rejectionReason ?? null }),
+        metadata: JSON.stringify({
+          reason: input.rejectionReason ?? null,
+          declarations: input.status === "PENDING_APPROVAL" ? input.declarations : undefined,
+        }),
       },
     });
 
@@ -788,6 +927,10 @@ async function approveAndSeal(reportId: number, approverId: number) {
   }
 
   const approvedAt = new Date();
+  const validityMonths =
+    (report.templateSnapshot as { validityMonths?: number } | null)?.validityMonths ??
+    DEFAULT_VALIDITY_MONTHS;
+  const validUntil = computeValidUntil(approvedAt, validityMonths);
   const verificationCode = generateVerificationCode();
   const approverName = [approver.professionalTitle, approver.name]
     .filter(Boolean)
@@ -797,7 +940,7 @@ async function approveAndSeal(reportId: number, approverId: number) {
   let pdf: Buffer;
   try {
     pdf = await renderReportPdf(
-      { ...report, status: "APPROVED" },
+      { ...report, status: "APPROVED", approvedAt, validUntil },
       {
         verificationCode,
         verifyUrl: verifyUrl(env.BASE_URL, verificationCode),
@@ -824,6 +967,7 @@ async function approveAndSeal(reportId: number, approverId: number) {
           status: "APPROVED",
           approvedAt,
           approvedBy: approverId,
+          validUntil,
           rejectedAt: null,
           rejectionReason: null,
           verificationCode,
@@ -1041,6 +1185,7 @@ export const getPendingReviews = roleProcedure("ADMIN", "SUPERVISOR")
           },
         },
       },
-      orderBy: { updatedAt: "asc" }, // Los más antiguos primero (First In, First Out)
+      // Los más antiguos primero, según la fecha de envío a revisión.
+      orderBy: [{ submittedAt: { sort: "asc", nulls: "first" } }, { updatedAt: "asc" }],
     });
   });

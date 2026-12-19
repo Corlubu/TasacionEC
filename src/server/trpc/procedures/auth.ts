@@ -1,6 +1,12 @@
 import { z } from "zod";
 import bcryptjs from "bcryptjs";
 import { TRPCError } from "@trpc/server";
+import {
+  LOGIN_LIMITS,
+  countRecentFailures,
+  isLoginBlocked,
+  recordLoginAttempt,
+} from "~/server/auth/rateLimit";
 import { baseProcedure, protectedProcedure } from "../main";
 import { signToken } from "~/server/auth/jwt";
 import { db } from "~/server/db";
@@ -53,6 +59,9 @@ export const signup = baseProcedure
     };
   });
 
+/** Hash bcrypt válido de una clave aleatoria (no corresponde a ningún usuario). */
+const DUMMY_HASH = bcryptjs.hashSync(crypto.randomUUID(), 10);
+
 export const login = baseProcedure
   .input(
     z.object({
@@ -61,27 +70,30 @@ export const login = baseProcedure
     })
   )
   .mutation(async ({ input, ctx }) => {
-    // Find user
-    const user = await db.user.findUnique({
-      where: { email: input.email },
+    const email = input.email.trim().toLowerCase();
+    if (isLoginBlocked(await countRecentFailures(email, ctx.ip))) {
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message: `Demasiados intentos fallidos. Espera ${LOGIN_LIMITS.windowMinutes} minutos e inténtalo de nuevo.`,
+      });
+    }
+
+    const user = await db.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
     });
 
-    if (!user) {
+    // Se compara siempre contra un hash para no revelar, por el tiempo de
+    // respuesta, si el correo existe.
+    const valid = await bcryptjs.compare(input.password, user?.password ?? DUMMY_HASH);
+
+    if (!user || !valid) {
+      await recordLoginAttempt(email, ctx.ip, false);
       throw new TRPCError({
         code: "UNAUTHORIZED",
         message: "Invalid email or password",
       });
     }
-
-    // Verify password
-    const valid = await bcryptjs.compare(input.password, user.password);
-
-    if (!valid) {
-      throw new TRPCError({
-        code: "UNAUTHORIZED",
-        message: "Invalid email or password",
-      });
-    }
+    await recordLoginAttempt(email, ctx.ip, true);
 
     // La sesión viaja en una cookie httpOnly; el token no se devuelve al
     // JavaScript de la página.

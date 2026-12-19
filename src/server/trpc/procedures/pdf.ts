@@ -19,6 +19,11 @@ import {
   fillPlaceholders,
   type TemplateSnapshot,
 } from "~/server/valuation/templates";
+import {
+  DEFAULT_VALIDITY_MONTHS,
+  INDEPENDENCE_TEXT,
+  describeSeismicHazard,
+} from "~/server/valuation/compliance";
 
 /** Datos del sello de aprobación que se imprimen en el PDF definitivo. */
 export type PdfSeal = {
@@ -184,6 +189,30 @@ function generateReportHTML(
     REJECTED: "Rechazado",
     APPROVED: "Aprobado",
   };
+  const shortDate = (d: Date | string | null | undefined) =>
+    d
+      ? new Date(d).toLocaleDateString("es-EC", {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          timeZone: "America/Guayaquil",
+        })
+      : null;
+  const seismic = describeSeismicHazard(property.necSeismicZone, property.necSoilType);
+  const validityMonths =
+    (report.templateSnapshot as { validityMonths?: number } | null)?.validityMonths ??
+    DEFAULT_VALIDITY_MONTHS;
+  const validityText = report.validUntil
+    ? `Este avalúo tiene una vigencia de ${validityMonths} meses desde su aprobación: es válido hasta el <strong>${shortDate(report.validUntil)}</strong>. Pasada esa fecha, o si cambian de forma relevante las condiciones del inmueble o del mercado, debe actualizarse.`
+    : `Este avalúo tendrá una vigencia de ${validityMonths} meses contados desde la fecha de su aprobación.`;
+  const hasRegistryData =
+    property.registryCertificateNumber ||
+    property.registryCertificateDate ||
+    property.registryOffice ||
+    property.liensDetails ||
+    property.registrationNumber ||
+    property.hasLiens ||
+    property.hasEncumbrances;
   const translateDepMethod: Record<string, string> = {
     "Ross-Heidecke": "Ross-Heidecke",
     Lineal: "Línea recta",
@@ -738,6 +767,38 @@ function generateReportHTML(
       : ""
   }
 
+  ${
+    hasRegistryData
+      ? `<div class="section">
+    <h2>1.2 SITUACIÓN LEGAL — REGISTRO DE LA PROPIEDAD</h2>
+    <table>
+      <tr><th>Campo</th><th>Valor</th></tr>
+      ${property.registrationNumber ? `<tr><td><strong>N.º de inscripción</strong></td><td>${property.registrationNumber}</td></tr>` : ""}
+      ${property.registryOffice ? `<tr><td><strong>Registro de la Propiedad</strong></td><td>${property.registryOffice}</td></tr>` : ""}
+      <tr><td><strong>Certificado de gravámenes</strong></td><td>${property.registryCertificateNumber ? `N.º ${property.registryCertificateNumber}` : "No se presentó"}${property.registryCertificateDate ? ` del ${shortDate(property.registryCertificateDate)}` : ""}</td></tr>
+      <tr><td><strong>Gravámenes (hipotecas, embargos)</strong></td><td>${property.hasLiens ? "Sí" : "No registra"}</td></tr>
+      <tr><td><strong>Limitaciones de dominio</strong></td><td>${property.hasEncumbrances ? "Sí" : "No registra"}</td></tr>
+    </table>
+    ${property.liensDetails ? `<p style="font-size:10pt;color:#374151;"><strong>Detalle:</strong> ${property.liensDetails}</p>` : ""}
+  </div>`
+      : ""
+  }
+
+  ${
+    seismic
+      ? `<div class="section">
+    <h2>1.3 PELIGRO SÍSMICO (NEC-SE-DS)</h2>
+    <table>
+      <tr><th>Campo</th><th>Valor</th></tr>
+      <tr><td><strong>Zona sísmica</strong></td><td>${seismic.zone} — peligro ${seismic.hazard.toLowerCase()}</td></tr>
+      <tr><td><strong>Factor Z</strong></td><td>${seismic.z.toFixed(2)} g${seismic.zone === "VI" ? " (≥ 0,50)" : ""}</td></tr>
+      <tr><td><strong>Perfil de suelo</strong></td><td>${seismic.soil ? `Tipo ${seismic.soil}: ${seismic.soilLabel}` : "No determinado"}</td></tr>
+    </table>
+    ${seismic.warning ? `<div class="warning-box"><strong>OBSERVACIÓN:</strong> ${seismic.warning}</div>` : ""}
+  </div>`
+      : ""
+  }
+
   <div class="section">
     <h2>2. VALORACIÓN${report.valuationObject ? ` - ${objetoAvaluo}` : ""}</h2>
     ${
@@ -839,7 +900,10 @@ function generateReportHTML(
     ${calcWarnings.map((w) => `<div class="limiting-condition">CONDICIÓN LIMITANTE: ${w}</div>`).join("")}
     ${!property.areaAccordingToDeed ? '<div class="limiting-condition">No se proporcionó documentación legal de la propiedad, por lo que las áreas reportadas no han sido verificadas contra escrituras.</div>' : ""}
 
-    <h3>4.3 Supuestos y Condiciones Limitantes Generales</h3>
+    <h3>4.3 Vigencia</h3>
+    <div class="limiting-condition">${validityText}</div>
+
+    <h3>4.4 Supuestos y Condiciones Limitantes Generales</h3>
     ${tpl.limitingConditions.map((c: string) => `<div class="limiting-condition">${fill(c)}</div>`).join("")}
 
     <div class="warning-box">
@@ -864,6 +928,9 @@ function generateReportHTML(
   <div class="section">
     <h2>7. JUSTIFICACIÓN DEL VALOR</h2>
     ${toParagraphs(report.valueJustification)}
+    <p style="font-size:8.5pt;color:#64748b;margin-top:10px;">
+      Las secciones 5 a 7 se redactaron con asistencia de inteligencia artificial${report.textsEditedAt ? ", fueron corregidas por el perito" : ""}${report.textsReviewedAt ? ` y revisadas y validadas por el perito el ${shortDate(report.textsReviewedAt)}` : " y están pendientes de revisión por el perito"}, quien asume su contenido.
+    </p>
   </div>
 
   ${
@@ -1020,6 +1087,9 @@ function generateReportHTML(
   <div class="section page-break">
     <h2>13. CERTIFICACIÓN Y FIRMAS</h2>
     ${toParagraphs(fill(tpl.certificationText))}
+    <h3>Declaración de independencia</h3>
+    <p>${INDEPENDENCE_TEXT}</p>
+    <p style="font-size:9pt;color:#475569;">${report.independenceDeclaredAt ? `Declaración suscrita por el perito al enviar el informe a revisión, el ${shortDate(report.independenceDeclaredAt)}.` : "Pendiente: el perito la suscribe al enviar el informe a revisión."}</p>
     <div class="signature-grid">
       <div class="signature-box">
         <strong>${authorLine || "Perito valuador"}</strong><br/>

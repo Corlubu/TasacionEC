@@ -27,6 +27,7 @@ type PanelReport = {
   signedAt: Date | string | null;
   supersededAt: Date | string | null;
   revisionReason: string | null;
+  validUntil?: Date | string | null;
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -208,6 +209,16 @@ export function ReportDocumentPanel({
               >
                 Abrir página pública de verificación
               </a>
+              {report.validUntil && (
+                <p
+                  className={`mt-2 text-sm font-medium ${
+                    new Date(report.validUntil) < new Date() ? "text-red-700" : "text-green-900"
+                  }`}
+                >
+                  {new Date(report.validUntil) < new Date() ? "Vencido el " : "Vigente hasta el "}
+                  {new Date(report.validUntil).toLocaleDateString("es-EC", { dateStyle: "long" })}
+                </p>
+              )}
               <p className="mt-2 break-all font-mono text-[11px] text-green-900/70">
                 SHA-256: {report.sealedPdfHash}
               </p>

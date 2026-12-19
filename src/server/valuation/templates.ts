@@ -15,6 +15,8 @@ export type TemplateSnapshot = {
   limitingConditions: string[];
   certificationText: string;
   footerText: string | null;
+  /** Meses de vigencia del avalúo desde su aprobación. */
+  validityMonths: number;
 };
 
 export const DEFAULT_TEMPLATE: Omit<TemplateSnapshot, "templateId"> = {
@@ -34,6 +36,7 @@ export const DEFAULT_TEMPLATE: Omit<TemplateSnapshot, "templateId"> = {
   certificationText:
     "Declaro que he inspeccionado personalmente el inmueble, que los análisis y conclusiones de este informe reflejan mi opinión profesional imparcial, que no tengo interés presente ni futuro en el bien valorado ni relación con las partes, y que mis honorarios no dependen del valor determinado.",
   footerText: null,
+  validityMonths: 12,
 };
 
 export const PURPOSE_LABELS: Record<string, string> = {
@@ -64,6 +67,7 @@ export const templateInputSchema = z.object({
   limitingConditions: z.string().trim().min(10).max(20000),
   certificationText: z.string().trim().min(20).max(5000),
   footerText: z.string().trim().max(2000).nullable(),
+  validityMonths: z.number().int().min(1).max(36).default(12),
   isDefault: z.boolean(),
 });
 
@@ -84,6 +88,7 @@ export function snapshotFromTemplate(
     limitingConditions: string;
     certificationText: string;
     footerText: string | null;
+    validityMonths?: number | null;
   } | null,
 ): TemplateSnapshot {
   if (!t) return { templateId: null, ...DEFAULT_TEMPLATE };
@@ -95,6 +100,7 @@ export function snapshotFromTemplate(
     limitingConditions: splitConditions(t.limitingConditions),
     certificationText: t.certificationText,
     footerText: t.footerText,
+    validityMonths: t.validityMonths ?? DEFAULT_TEMPLATE.validityMonths,
   };
 }
 

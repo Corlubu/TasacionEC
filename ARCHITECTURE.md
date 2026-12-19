@@ -334,12 +334,12 @@ pnpm install
 
 4. **Iniciar servicios**
 ```bash
-docker-compose up -d  # PostgreSQL + MinIO
+docker-compose up -d  # PostgreSQL + SeaweedFS
 ```
 
 5. **Migrar base de datos**
 ```bash
-pnpm prisma db push
+pnpm db:migrate   # bases previas: pnpm prisma migrate resolve --applied 0_init
 ```
 
 6. **Iniciar aplicación**

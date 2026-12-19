@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
 import { withSignedPhotoUrls } from "~/server/storage";
+import { CONSENT_TEXT_VERSION } from "~/server/valuation/compliance";
 
 // 🚨 MAGIA APLICADA: Helper mejorado para procesar campos numéricos
 // Convierte strings vacíos a undefined (para evitar que Prisma guarde un 0 por error)
@@ -14,6 +15,91 @@ const optionalNumber = z.preprocess((val) => {
   if (isNaN(parsed)) return undefined;
   return parsed;
 }, z.number().optional());
+
+/**
+ * Campos normativos de la fase 4: certificado del Registro de la Propiedad,
+ * peligro sísmico NEC-15 y consentimiento LOPDP del titular de los datos.
+ */
+const complianceFields = {
+  registryCertificateNumber: z.string().trim().max(100).optional(),
+  registryCertificateDate: z.string().optional(),
+  registryOffice: z.string().trim().max(200).optional(),
+  liensDetails: z.string().trim().max(5000).optional(),
+  necSeismicZone: z.enum(["I", "II", "III", "IV", "V", "VI"]).or(z.literal("")).optional(),
+  necSoilType: z.enum(["A", "B", "C", "D", "E", "F"]).or(z.literal("")).optional(),
+  dataConsentGiven: z.boolean().optional(),
+  dataConsentBy: z.string().trim().max(200).optional(),
+  dataConsentMethod: z.enum(["WRITTEN", "DIGITAL", "BANK_FORM"]).or(z.literal("")).optional(),
+};
+
+type ComplianceInput = {
+  registryCertificateNumber?: string;
+  registryCertificateDate?: string;
+  registryOffice?: string;
+  liensDetails?: string;
+  necSeismicZone?: string;
+  necSoilType?: string;
+  dataConsentGiven?: boolean;
+  dataConsentBy?: string;
+  dataConsentMethod?: string;
+};
+
+const blankToNull = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
+
+function parseOptionalDate(v: string | undefined): Date | null | undefined {
+  if (v === undefined) return undefined;
+  if (!v.trim()) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: `Fecha inválida: ${v}` });
+  }
+  return d;
+}
+
+/** Campos del inmueble (solo los enviados, para no borrar en una edición parcial). */
+function propertyComplianceData(c: ComplianceInput) {
+  const data = {
+    registryCertificateNumber: blankToNull(c.registryCertificateNumber),
+    registryCertificateDate: parseOptionalDate(c.registryCertificateDate),
+    registryOffice: blankToNull(c.registryOffice),
+    liensDetails: blankToNull(c.liensDetails),
+    necSeismicZone: blankToNull(c.necSeismicZone),
+    necSoilType: blankToNull(c.necSoilType),
+  };
+  return Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+}
+
+/**
+ * Consentimiento: la fecha se fija al registrarlo por primera vez y se
+ * conserva en ediciones posteriores; retirarlo borra la constancia.
+ */
+function consentData(c: ComplianceInput, previouslyGiven: boolean, now = new Date()) {
+  if (c.dataConsentGiven === undefined) return {};
+  if (!c.dataConsentGiven) {
+    // El formulario siempre envía la casilla: sin consentimiento previo no
+    // hay nada que retirar (y no se crea una solicitud vacía).
+    if (!previouslyGiven) return {};
+    return {
+      dataConsentGiven: false,
+      dataConsentAt: null,
+      dataConsentBy: null,
+      dataConsentMethod: null,
+      dataConsentVersion: null,
+    };
+  }
+  if (!c.dataConsentBy?.trim()) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Indica quién otorgó el consentimiento para el tratamiento de datos personales.",
+    });
+  }
+  return {
+    dataConsentGiven: true,
+    dataConsentBy: c.dataConsentBy.trim(),
+    dataConsentMethod: c.dataConsentMethod || null,
+    ...(previouslyGiven ? {} : { dataConsentAt: now, dataConsentVersion: CONSENT_TEXT_VERSION }),
+  };
+}
 
 export const createProperty = protectedProcedure
   .input(
@@ -261,6 +347,7 @@ export const createProperty = protectedProcedure
       registrationNumber: z.string().optional(),
       hasLiens: z.boolean().optional(),
       hasEncumbrances: z.boolean().optional(),
+      ...complianceFields,
     }),
   )
   .mutation(async ({ input, ctx }) => {
@@ -282,12 +369,32 @@ export const createProperty = protectedProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate,
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
       ...propertyData
     } = input;
+    const compliance = {
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
+    };
 
     // `purpose` es obligatorio en la solicitud: antes se intentaba crearla
     // sin él y Prisma fallaba con un error 500.
-    if ((financialInstitution || clientName) && !purpose) {
+    if ((financialInstitution || clientName || dataConsentGiven) && !purpose) {
       throw new TRPCError({
         code: "BAD_REQUEST",
         message:
@@ -298,6 +405,7 @@ export const createProperty = protectedProcedure
     const property = await db.property.create({
       data: {
         ...propertyData,
+        ...propertyComplianceData(compliance),
         userId,
         status: "DRAFT",
         valuationRequest:
@@ -321,6 +429,7 @@ export const createProperty = protectedProcedure
                   requiredDate: requiredDate
                     ? new Date(requiredDate)
                     : undefined,
+                  ...consentData(compliance, false),
                 },
               }
             : undefined,
@@ -739,6 +848,7 @@ export const updateProperty = protectedProcedure
       registrationNumber: z.string().optional(),
       hasLiens: z.boolean().optional(),
       hasEncumbrances: z.boolean().optional(),
+      ...complianceFields,
 
       status: z.string().optional(),
     }),
@@ -748,7 +858,7 @@ export const updateProperty = protectedProcedure
 
     const existingProperty = await db.property.findUnique({
       where: { id: input.propertyId },
-      include: { valuationRequest: { select: { id: true } } },
+      include: { valuationRequest: { select: { id: true, dataConsentGiven: true } } },
     });
 
     if (!existingProperty) {
@@ -789,12 +899,35 @@ export const updateProperty = protectedProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate,
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
       ...updateData
     } = input;
+    const compliance = {
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
+    };
 
-    const cleanedUpdateData = Object.fromEntries(
-      Object.entries(updateData).filter(([_, v]) => v !== undefined),
-    );
+    const cleanedUpdateData = {
+      ...Object.fromEntries(
+        Object.entries(updateData).filter(([_, v]) => v !== undefined),
+      ),
+      ...propertyComplianceData(compliance),
+    };
 
     const rawRequestData = {
       financialInstitution,
@@ -812,6 +945,10 @@ export const updateProperty = protectedProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate: requiredDate ? new Date(requiredDate) : undefined,
+      ...consentData(
+        compliance,
+        existingProperty.valuationRequest?.dataConsentGiven ?? false,
+      ),
     };
 
     const requestData = Object.fromEntries(
@@ -833,17 +970,19 @@ export const updateProperty = protectedProcedure
       where: { id: input.propertyId },
       data: {
         ...cleanedUpdateData,
+        // Si la solicitud existe se actualiza solo lo enviado; si no, se crea
+        // (con propósito, ya validado). Un upsert exigía el propósito aun al
+        // actualizar y fallaba con un 500 si no se reenviaba.
         ...(hasRequestData
           ? {
-              valuationRequest: {
-                upsert: {
-                  create: {
-                    ...requestData,
-                    purpose: purpose!,
-                  } as Prisma.ValuationRequestCreateWithoutPropertyInput,
-                  update: requestData,
-                },
-              },
+              valuationRequest: existingProperty.valuationRequest
+                ? { update: requestData }
+                : {
+                    create: {
+                      ...requestData,
+                      purpose: purpose!,
+                    } as Prisma.ValuationRequestCreateWithoutPropertyInput,
+                  },
             }
           : {}),
       },

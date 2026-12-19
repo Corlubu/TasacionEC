@@ -97,16 +97,24 @@ function VerifyReportPage() {
         ) : (
           <div className="space-y-6">
             <div
-              className={`rounded-xl border bg-white p-8 shadow-sm ${data.superseded ? "border-amber-300" : "border-green-300"}`}
+              className={`rounded-xl border bg-white p-8 shadow-sm ${data.superseded ? "border-amber-300" : data.validity === "VENCIDO" ? "border-amber-300" : "border-green-300"}`}
             >
               <div className={`flex items-center gap-3 ${data.superseded ? "text-amber-700" : "text-green-700"}`}>
                 {data.superseded ? <AlertTriangle className="h-8 w-8" /> : <ShieldCheck className="h-8 w-8" />}
                 <h1 className="text-xl font-bold">
                   {data.superseded
                     ? "Informe auténtico, pero REEMPLAZADO"
-                    : "Informe auténtico y vigente"}
+                    : data.validity === "VENCIDO"
+                      ? "Informe auténtico, pero VENCIDO"
+                      : "Informe auténtico y vigente"}
                 </h1>
               </div>
+              {!data.superseded && data.validity === "VENCIDO" && (
+                <p className="mt-3 rounded bg-amber-50 p-3 text-sm text-amber-900">
+                  La vigencia de este avalúo terminó el {fmt(data.validUntil)}. Para
+                  decisiones actuales solicite una actualización.
+                </p>
+              )}
               {data.superseded && (
                 <p className="mt-3 rounded bg-amber-50 p-3 text-sm text-amber-900">
                   Este informe fue reemplazado el {fmt(data.supersededAt)}
@@ -130,6 +138,14 @@ function VerifyReportPage() {
                 />
                 <Item label="Aprobado por" value={data.approver ?? "—"} />
                 <Item label="Fecha de aprobación" value={fmt(data.approvedAt)} />
+                <Item
+                  label="Vigencia"
+                  value={
+                    data.validUntil
+                      ? `${data.validity === "VENCIDO" ? "Venció" : "Hasta"} el ${fmt(data.validUntil)}`
+                      : "—"
+                  }
+                />
                 <Item
                   label="Firma electrónica"
                   value={data.signedAt ? `Registrada el ${fmt(data.signedAt)}` : "No registrada"}

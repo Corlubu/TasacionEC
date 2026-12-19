@@ -40,6 +40,7 @@ type Form = {
   limitingConditions: string;
   certificationText: string;
   footerText: string;
+  validityMonths: number;
   isDefault: boolean;
 };
 
@@ -83,6 +84,7 @@ function TemplatesAdminPage() {
       limitingConditions: d?.limitingConditions ?? "",
       certificationText: d?.certificationText ?? "",
       footerText: "",
+      validityMonths: 12,
       isDefault: false,
     });
   };
@@ -97,6 +99,7 @@ function TemplatesAdminPage() {
       limitingConditions: form.limitingConditions,
       certificationText: form.certificationText,
       footerText: form.footerText.trim() || null,
+      validityMonths: form.validityMonths,
       isDefault: form.isDefault,
     };
     if (form.id) update.mutate({ ...payload, id: form.id, active: form.active });
@@ -170,6 +173,7 @@ function TemplatesAdminPage() {
                             limitingConditions: t.limitingConditions,
                             certificationText: t.certificationText,
                             footerText: t.footerText ?? "",
+                            validityMonths: t.validityMonths,
                             isDefault: t.isDefault,
                           })
                         }
@@ -234,6 +238,17 @@ function TemplatesAdminPage() {
             <label className="mt-3 block">
               <span className="text-xs text-gray-600">Nota final (opcional)</span>
               <textarea className={field} rows={2} value={form.footerText} onChange={(e) => setForm({ ...form, footerText: e.target.value })} />
+            </label>
+            <label className="mt-3 block max-w-xs">
+              <span className="text-xs text-gray-600">Vigencia del avalúo (meses desde la aprobación) *</span>
+              <input
+                type="number"
+                min={1}
+                max={36}
+                className={field}
+                value={form.validityMonths}
+                onChange={(e) => setForm({ ...form, validityMonths: Number(e.target.value) || 1 })}
+              />
             </label>
             <div className="mt-3 flex flex-wrap gap-6 text-sm">
               <label className="flex items-center gap-2">

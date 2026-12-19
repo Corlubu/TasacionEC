@@ -2,6 +2,7 @@ import { z } from "zod";
 import { baseProcedure } from "../main";
 import { db } from "~/server/db";
 import { normalizeVerificationCode } from "~/server/valuation/seal";
+import { validityState } from "~/server/valuation/compliance";
 
 const TYPE_LABELS: Record<string, string> = {
   HOUSE: "Casa",
@@ -32,6 +33,7 @@ export const verifyReport = baseProcedure
         finalValue: true,
         approvedAt: true,
         approvedBy: true,
+        validUntil: true,
         supersededAt: true,
         sealedPdfHash: true,
         signedPdfHash: true,
@@ -63,6 +65,8 @@ export const verifyReport = baseProcedure
       version: report.version,
       finalValue: report.finalValue,
       approvedAt: report.approvedAt,
+      validUntil: report.validUntil,
+      validity: validityState(report.validUntil),
       superseded: !!report.supersededAt,
       supersededAt: report.supersededAt,
       replacement,

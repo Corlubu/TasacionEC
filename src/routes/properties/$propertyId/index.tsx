@@ -4,6 +4,7 @@ import { useAuthStore } from "~/stores/auth-store";
 import { useTRPC } from "~/trpc/react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
+  CalendarPlus,
   Home,
   MapPin,
   FileText,
@@ -28,6 +29,8 @@ import { PropertyForm, type PropertyFormData } from "~/components/PropertyForm";
 import { ComparablesManager } from "~/components/ComparablesManager";
 import { GenerateReportModal } from "~/components/GenerateReportModal";
 import { ReportDocumentPanel } from "~/components/ReportDocumentPanel";
+import { ReportTextsEditor } from "~/components/ReportTextsEditor";
+import { SubmitForReviewModal } from "~/components/SubmitForReviewModal";
 
 export const Route = createFileRoute("/properties/$propertyId/")({
   component: PropertyDetailPage,
@@ -46,6 +49,7 @@ function PropertyDetailPage() {
 
   // Estados para la ventana de rechazo
   const [showRejectModal, setShowRejectModal] = useState(false);
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [rejectComment, setRejectComment] = useState("");
 
   useEffect(() => {
@@ -80,6 +84,7 @@ function PropertyDetailPage() {
         toast.success("Estado del reporte actualizado");
         void propertyQuery.refetch();
         setShowRejectModal(false);
+        setShowSubmitModal(false);
         setRejectComment("");
       },
       onError: (error) => {
@@ -130,17 +135,17 @@ function PropertyDetailPage() {
   // FUNCIONES DEL FLUJO DE APROBACIÓN
   const handleSendToReview = () => {
     if (!report) return;
-    if (
-      window.confirm(
-        "¿Estás seguro de enviar este reporte a revisión? El supervisor será notificado.",
-      )
-    ) {
-      updateReportStatusMutation.mutate({
-        reportId: report.id,
-        status: "PENDING_APPROVAL",
-        rejectionReason: null,
-      });
-    }
+    setShowSubmitModal(true);
+  };
+
+  const submitForReview = (declarations: { textsReviewed: boolean; independence: boolean }) => {
+    if (!report) return;
+    updateReportStatusMutation.mutate({
+      reportId: report.id,
+      status: "PENDING_APPROVAL",
+      rejectionReason: null,
+      declarations,
+    });
   };
 
   const handleApproveReport = () => {
@@ -258,6 +263,18 @@ function PropertyDetailPage() {
               )}
             </div>
             <div className="flex items-center space-x-3">
+              {!showForm && (
+                <button
+                  onClick={() =>
+                    void navigate({ to: "/agenda", search: { schedule: property.id } })
+                  }
+                  className="flex items-center space-x-2 rounded-lg border-2 border-gray-300 bg-white px-4 py-3 font-semibold text-gray-700 transition-all hover:bg-gray-50"
+                  title="Agendar inspección"
+                >
+                  <CalendarPlus className="h-5 w-5" />
+                  <span>Agendar inspección</span>
+                </button>
+              )}
               {!showForm && (
                 <button
                   onClick={() => {
@@ -685,6 +702,20 @@ function PropertyDetailPage() {
               )}
             </div>
 
+            <ReportTextsEditor
+              report={{
+                ...report,
+                environmentDescription: report.environmentDescription ?? "",
+                technicalDescription: report.technicalDescription ?? "",
+                valueJustification: report.valueJustification ?? "",
+              }}
+              editable={
+                isReportAuthor &&
+                (report.status === "DRAFT" || report.status === "REJECTED")
+              }
+              onSaved={() => void propertyQuery.refetch()}
+            />
+
             <ReportDocumentPanel
               report={report}
               propertyId={property.id}
@@ -694,6 +725,14 @@ function PropertyDetailPage() {
           </div>
         ) : null}
       </div>
+
+      {showSubmitModal && (
+        <SubmitForReviewModal
+          onClose={() => setShowSubmitModal(false)}
+          onSubmit={submitForReview}
+          isPending={updateReportStatusMutation.isPending}
+        />
+      )}
 
       {/* Modal para Rechazar */}
       {showRejectModal && (
