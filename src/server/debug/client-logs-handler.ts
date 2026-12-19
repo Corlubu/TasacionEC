@@ -15,6 +15,12 @@ interface ClientLogRequest {
 }
 
 export default defineEventHandler(async (event) => {
+  // Solo en desarrollo: en producción cualquiera podría inundar los logs del
+  // servidor con mensajes arbitrarios.
+  if (process.env.NODE_ENV !== "development") {
+    return new Response("Not found", { status: 404 });
+  }
+
   const request = toWebRequest(event);
   if (!request || request.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });

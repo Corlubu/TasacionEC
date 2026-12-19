@@ -34,20 +34,25 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
     
+    # pnpm debe instalarse antes de setup-node para que funcione la caché.
+    - name: Install pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: 10
+
+    # env.ts usa process.loadEnvFile (Node >= 20.12).
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '18'
+        node-version: '22'
         cache: 'pnpm'
-    
-    - name: Install pnpm
-      uses: pnpm/action-setup@v2
-      with:
-        version: 8
     
     - name: Install dependencies
       run: pnpm install
     
+    - name: Run unit tests
+      run: pnpm test
+
     - name: Run type check
       run: pnpm typecheck
     
@@ -58,10 +63,6 @@ jobs:
       env:
         DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_test
       run: pnpm db:push
-    
-    # Add more test steps as needed
-    # - name: Run unit tests
-    #   run: pnpm test
 
   build:
     name: Build and Push Docker Image

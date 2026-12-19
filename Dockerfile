@@ -43,17 +43,19 @@ RUN npx tsr generate
 RUN npx playwright install chromium
 RUN npx playwright install-deps chromium
 
-# --- NUEVO: VARIABLES TEMPORALES PARA PASAR LA VALIDACIÓN DE ZOD ---
-ENV NODE_ENV="production"
-ENV ADMIN_PASSWORD="dummy_password_temporal"
-ENV JWT_SECRET="dummy_secret_temporal"
-ENV GEMINI_API_KEY="dummy_key_temporal"
-# (Añade esta también por si la pide: )
-ENV DATABASE_URL="postgresql://postgres:dummy@dummy:5432/dummy"
-# ------------------------------------------------------------------
+# 10. Construimos la aplicación.
+# La validación de env.ts necesita valores durante el build. Se pasan SOLO a
+# este comando (no con ENV), para que no queden dentro de la imagen: antes un
+# JWT_SECRET conocido quedaba activo en producción si se olvidaba inyectar el
+# real, y cualquiera podía falsificar sesiones de administrador.
+RUN NODE_ENV=production \
+    ADMIN_PASSWORD=build-only \
+    JWT_SECRET=build-only-placeholder-not-used-at-runtime \
+    GEMINI_API_KEY=build-only \
+    DATABASE_URL=postgresql://build:build@localhost:5432/build \
+    pnpm run build
 
-# 10. Construimos la aplicación
-RUN pnpm run build
+ENV NODE_ENV=production
 
 # 11. Exponemos el puerto que usará Render
 EXPOSE 3000
