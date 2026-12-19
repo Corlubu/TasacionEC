@@ -192,6 +192,19 @@ enum SocioeconomicLevel {
   LOW
 }
 
+enum ConstructionQuality {
+  ECONOMIC
+  STANDARD
+  GOOD
+  LUXURY
+}
+
+enum ComparableSourceType {
+  OFFER     // Oferta publicada (portal, letrero, corredor)
+  SALE      // Transacción cerrada
+  APPRAISAL // Avalúo previo
+}
+
 enum ValuationObject {
   MARKET_VALUE
   LIQUIDATION_VALUE
@@ -477,30 +490,80 @@ model Comparable {
   // Source
   source     String   // "portal.com", "manual", "scraped"
   sourceUrl  String?
+  sourceType ComparableSourceType @default(OFFER)
+  contactInfo String? // Corredor / teléfono para verificación
 
   // Location
   address    String
+  latitude   Float?
+  longitude  Float?
   distance   Float    // meters from subject property
 
   // Characteristics
+  propertyType      PropertyType?
   price      Float
   pricePerM2 Float
-  area       Float
+  area       Float    // Área de referencia (construida; de terreno si es lote)
+  landArea   Float?
   bedrooms   Int?
   bathrooms  Int?
   yearBuilt  Int?
+  conservationState ConservationState?
 
-  // Adjustment Factors
+  // Adjustment Factors (homologación). >1 si el comparable es inferior al
+  // sujeto, <1 si es superior.
+  negotiationFactor  Float @default(1.0) // Descuento de oferta a precio de cierre
   locationAdjustment Float @default(1.0)
   sizeAdjustment     Float @default(1.0)
   ageAdjustment      Float @default(1.0)
   qualityAdjustment  Float @default(1.0)
+  otherAdjustment    Float @default(1.0)
+  adjustmentNotes    String? @db.Text
 
-  adjustedPrice      Float
+  homologatedPricePerM2 Float @default(0)
+  adjustedPrice      Float  // homologatedPricePerM2 × area
+  included           Boolean @default(true) // Excluir valores atípicos sin borrarlos
 
   // Metadata
   listingDate DateTime?
+  createdById Int?
   createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+}
+
+// ========== TABLAS PARAMÉTRICAS (versionadas) ==========
+// Las filas no se editan: para cambiar un valor se cierra la vigente
+// (validTo) y se crea una nueva. Los informes guardan el id y el valor usado.
+
+model ConstructionCostRate {
+  id           Int                 @id @default(autoincrement())
+  propertyType PropertyType
+  quality      ConstructionQuality
+  city         String?             // null = aplica a todo el país
+  costPerM2    Float               // Costo de reposición nuevo, USD/m²
+  source       String              // Ej. "Cámara de la Construcción de Quito, oct-2026"
+  notes        String?             @db.Text
+  validFrom    DateTime            @default(now())
+  validTo      DateTime?
+  createdById  Int
+  createdAt    DateTime            @default(now())
+
+  @@index([propertyType, quality, city])
+}
+
+model LandValueZone {
+  id          Int       @id @default(autoincrement())
+  city        String
+  sector      String    // Barrio / zona homogénea / AIVA
+  valuePerM2  Float     // USD/m²
+  source      String    // Ej. "AIVA Municipio de Quito 2026"
+  notes       String?   @db.Text
+  validFrom   DateTime  @default(now())
+  validTo     DateTime?
+  createdById Int
+  createdAt   DateTime  @default(now())
+
+  @@index([city])
 }
 
 model ValuationReport {
@@ -531,6 +594,14 @@ model ValuationReport {
 
   // Valor final
   finalValue           Float?  // Promedio ponderado o decisión del perito
+
+  // ========== CONCILIACIÓN (decisión del perito) ==========
+  marketWeight         Float?  // % asignado a cada enfoque (suman 100)
+  costWeight           Float?
+  incomeWeight         Float?
+  realizationPercent   Float?  // % del valor de mercado para el valor de realización
+  reconciliationNotes  String? @db.Text // Justificación del perito
+  constructionQuality  ConstructionQuality?
 
   // ========== DESGLOSE DE COSTOS ==========
   landValue            Float?
