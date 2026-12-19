@@ -7,13 +7,12 @@ import { db } from "~/server/db";
 import { generateText } from "ai";
 import { reportModel } from "~/server/ai";
 import {
-  calculateDepreciation,
-  depreciatedValue,
-  determineTotalUsefulLife,
-  DEPRECIATION_METHODS,
-  CONSERVATION_TO_HEIDECKE,
-  HEIDECKE_COEFFICIENTS,
-} from "~/server/valuation/depreciation";
+  buildParametersSnapshot,
+  propertyValuationInclude,
+  QUALITY_LABELS,
+  resolveValuation,
+  valuationInputSchema,
+} from "~/server/valuation/resolve";
 import crypto from "crypto";
 
 // valuationRequest.valuationObject es texto libre; solo se guarda en el informe
@@ -26,77 +25,17 @@ function toValuationObject(
     : undefined;
 }
 
-/**
- * Calculate value of additional works with individual depreciation
- */
-async function calculateAdditionalWorksValue(propertyId: number): Promise<{
-  totalReplacementCost: number;
-  totalDepreciatedValue: number;
-  works: Array<{
-    name: string;
-    replacementCost: number;
-    depreciatedValue: number;
-  }>;
-}> {
-  const additionalWorks = await db.additionalWork.findMany({
-    where: { propertyId },
-  });
-
-  let totalReplacementCost = 0;
-  let totalDepreciatedValue = 0;
-  const works = [];
-
-  for (const work of additionalWorks) {
-    totalReplacementCost += work.replacementCost;
-    totalDepreciatedValue += work.depreciatedValue;
-
-    works.push({
-      name: work.name,
-      replacementCost: work.replacementCost,
-      depreciatedValue: work.depreciatedValue,
-    });
-  }
-
-  return {
-    totalReplacementCost,
-    totalDepreciatedValue,
-    works,
-  };
-}
-
 // ========== TRPC PROCEDURES ==========
 
 export const generateReport = protectedProcedure
-  .input(
-    z.object({
-      propertyId: z.number(),
-      depreciationMethod: z.enum(DEPRECIATION_METHODS).default("Ross-Heidecke"),
-      // Optional: Manual overrides for valuation
-      cadastralValue: z.number().nonnegative().optional(),
-      estimatedMonthlyRent: z.number().nonnegative().optional(),
-      operatingExpensesPercent: z.number().min(0).max(100).optional(), // As percentage of gross income
-      capitalizationRate: z.number().gt(0).max(100).optional(), // As percentage
-    }),
-  )
+  .input(valuationInputSchema)
   .mutation(async ({ input, ctx }) => {
     const userId = ctx.user.id;
 
     // Get property with all related data
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
-      include: {
-        valuationRequest: true,
-        photos: true,
-        comparables: {
-          orderBy: { distance: "asc" },
-          take: 5,
-        },
-        riskAssessments: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-        },
-        additionalWorks: true,
-      },
+      include: propertyValuationInclude,
     });
 
     if (!property || property.userId !== userId) {
@@ -105,6 +44,25 @@ export const generateReport = protectedProcedure
         message: "Property not found or access denied",
       });
     }
+
+    // El cálculo se valida antes de llamar a la IA: si faltan tarifas, los
+    // pesos no suman 100, etc., se informa sin crear el informe.
+    const valuation = await resolveValuation(property, input);
+    if (valuation.errors.length) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: valuation.errors.join(" "),
+      });
+    }
+    const finalValue = valuation.finalValue!;
+    const realizationValue = valuation.realizationValue!;
+    const marketValue = valuation.market.value;
+    const costValue = valuation.cost.value;
+    const incomeValue = valuation.income?.value ?? null;
+    const cadastralValue = input.cadastralValue;
+    const parametersSnapshot = buildParametersSnapshot(property, input, valuation);
+    const usd = (n: number | null | undefined) =>
+      n === null || n === undefined ? "N/D" : `$${Math.round(n).toLocaleString("es-EC")}`;
 
     // Create report record
     const report = await db.valuationReport.create({
@@ -170,13 +128,12 @@ ${
 }
 
 ${
-  property.comparables.length > 0
-    ? `CONTEXTO DE MERCADO - ${property.comparables.length} Propiedades Comparables:
-${property.comparables.map((c, i) => `${i + 1}. $${Math.round(c.price).toLocaleString()} (${c.distance.toFixed(0)}m de distancia) - ${c.area}m², ${c.bedrooms || "N/A"} hab, ${c.bathrooms || "N/A"} baños, Año ${c.yearBuilt || "N/A"}`).join("\n")}
-Precio Promedio: $${Math.round(property.comparables.reduce((sum, c) => sum + c.price, 0) / property.comparables.length).toLocaleString()}
-Precio Promedio por m²: $${Math.round(property.comparables.reduce((sum, c) => sum + c.pricePerM2, 0) / property.comparables.length).toLocaleString()}
+  valuation.market.count > 0
+    ? `CONTEXTO DE MERCADO - ${valuation.market.count} comparables homologados:
+- Precio homologado promedio: ${usd(valuation.market.meanPricePerM2)} por m² (rango ${usd(valuation.market.minPricePerM2)} – ${usd(valuation.market.maxPricePerM2)})
+- Coeficiente de variación: ${((valuation.market.coefficientOfVariation ?? 0) * 100).toFixed(1)} %
 `
-    : ""
+    : "CONTEXTO DE MERCADO: no se registraron comparables."
 }
 
 INSTRUCCIONES:
@@ -322,143 +279,11 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5):
 Escribe en español, tono profesional, adecuado para documentación bancaria. Sé minucioso y analítico.`;
 
 
-      // ========== CALCULATE VALUES ==========
-
-      // 1. MARKET VALUE (Homologation Method)
-      const avgComparablePrice =
-        property.comparables.length > 0
-          ? property.comparables.reduce((sum, c) => sum + c.adjustedPrice, 0) /
-            property.comparables.length
-          : 0;
-      const marketValue =
-        avgComparablePrice || (property.builtArea || 100) * 800;
-
-      // 2. COST VALUE (Replacement Cost Method)
-      const constructionCostPerM2 = 650; // $/m² - This should come from parametersSnapshot
-      const landValuePerM2 = 150; // $/m² - This should come from parametersSnapshot
-      const landValue = (property.landArea || 0) * landValuePerM2;
-      const constructionCostBase =
-        (property.builtArea || 0) * constructionCostPerM2;
-
-      // Calculate depreciation using selected method
-      const age = property.yearBuilt
-        ? Math.max(0, new Date().getFullYear() - property.yearBuilt)
-        : 0;
-      const totalUsefulLife = determineTotalUsefulLife(
-        property.type,
-        property.structureType,
-        property.masonryType,
-      );
-
-      const depreciationResult = calculateDepreciation({
-        method: input.depreciationMethod,
-        chronologicalAge: age,
-        totalUsefulLife,
-        conservationState: property.conservationState,
-      });
-
-      const { depreciationAmount, currentValue: constructionCost } =
-        depreciatedValue(
-          constructionCostBase,
-          depreciationResult.depreciationPercent,
-        );
-
-      // 3. ADDITIONAL WORKS VALUE
-      const additionalWorksResult = await calculateAdditionalWorksValue(
-        input.propertyId,
-      );
-
-      // 4. COST VALUE TOTAL
-      const costValue =
-        landValue +
-        constructionCost +
-        additionalWorksResult.totalDepreciatedValue;
-
-      // 5. INCOME VALUE (Capitalization of Rents)
-      let incomeValue: number | undefined;
-      let estimatedMonthlyRent: number | undefined;
-      let annualGrossIncome: number | undefined;
-      let operatingExpenses: number | undefined;
-      let annualNetIncome: number | undefined;
-      let capitalizationRate: number | undefined;
-
-      if (input.estimatedMonthlyRent && input.estimatedMonthlyRent > 0) {
-        estimatedMonthlyRent = input.estimatedMonthlyRent;
-        annualGrossIncome = estimatedMonthlyRent * 12;
-
-        // Operating expenses (default 25% if not provided)
-        const operatingExpensesPercent = input.operatingExpensesPercent || 25;
-        operatingExpenses =
-          annualGrossIncome * (operatingExpensesPercent / 100);
-        annualNetIncome = annualGrossIncome - operatingExpenses;
-
-        // Capitalization rate (default 8% if not provided)
-        capitalizationRate = input.capitalizationRate || 8;
-        incomeValue = annualNetIncome / (capitalizationRate / 100);
-      }
-
-      // 6. FINAL VALUE (weighted average or decision)
-      let finalValue: number;
-      if (incomeValue) {
-        // If we have income value, use weighted average of all three methods
-        finalValue = marketValue * 0.5 + costValue * 0.3 + incomeValue * 0.2;
-      } else {
-        // Otherwise use market and cost only
-        finalValue = marketValue * 0.7 + costValue * 0.3;
-      }
-
-      // 7. CADASTRAL VALUE (if provided)
-      const cadastralValue = input.cadastralValue;
-
-      // 8. REALIZATION VALUE (typically 70-80% of market value for quick sale)
-      const realizationValue = marketValue * 0.75;
-
-      // ========== PARAMETERS SNAPSHOT FOR LEGAL IMMUTABILITY ==========
-      const parametersSnapshot = {
-        calculationDate: new Date().toISOString(),
-        depreciationMethod: input.depreciationMethod,
-        baseCosts: {
-          constructionCostPerM2,
-          landValuePerM2,
-        },
-        depreciationIndices: {
-          totalUsefulLife,
-          chronologicalAge: age,
-          depreciationPercent: depreciationResult.depreciationPercent,
-          remainingUsefulLife: depreciationResult.remainingUsefulLife,
-        },
-        heidecke: {
-          conservationState: property.conservationState ?? "REGULAR",
-          conservationToHeidecke: CONSERVATION_TO_HEIDECKE,
-          coefficients: HEIDECKE_COEFFICIENTS,
-          appliedCoefficient: depreciationResult.heideckeCoefficient ?? null,
-          rossFactor: depreciationResult.rossFactor ?? null,
-        },
-        marketData: {
-          comparablesCount: property.comparables.length,
-          avgComparablePrice,
-          avgPricePerM2:
-            property.comparables.length > 0
-              ? property.comparables.reduce((sum, c) => sum + c.pricePerM2, 0) /
-                property.comparables.length
-              : 0,
-        },
-        additionalWorks: additionalWorksResult.works,
-        valuationWeights: incomeValue
-          ? { market: 0.5, cost: 0.3, income: 0.2 }
-          : { market: 0.7, cost: 0.3 },
-        exchangeRate: 1.0, // USD
-        propertySnapshot: {
-          type: property.type,
-          landArea: property.landArea,
-          builtArea: property.builtArea,
-          yearBuilt: property.yearBuilt,
-          conservationState: property.conservationState,
-          structureType: property.structureType,
-        },
-      };
-
       // ========== GENERATE VALUE JUSTIFICATION ==========
+      const comps = valuation.market.comparables;
+      const costD = valuation.cost;
+      const dep = costD.depreciation;
+      const pct = (n: number) => `${n.toFixed(3)}`;
       const justificationPrompt = `You are a professional real estate appraiser writing for a bank valuation report in Ecuador (complying with Superintendencia de Bancos regulations).
 
 Propiedad: ${property.address}, ${property.city}
@@ -470,97 +295,72 @@ Año de Construcción: ${property.yearBuilt || "N/A"}
 Estado de Conservación: ${property.conservationState || "No especificado"}
 
 RESULTADOS DE LA VALORACIÓN (TODOS LOS VALORES REDONDEADOS AL DÓLAR):
-Valor de Mercado (Método de Homologación): $${Math.round(marketValue).toLocaleString("es-EC")}
-Valor de Costo (Método de Reposición): $${Math.round(costValue).toLocaleString("es-EC")}
-${incomeValue ? `Valor de Renta (Método de Capitalización): $${Math.round(incomeValue).toLocaleString("es-EC")}` : ""}
-${cadastralValue ? `Valor Catastral: $${Math.round(cadastralValue).toLocaleString("es-EC")}` : ""}
-Valor de Realización: $${Math.round(realizationValue).toLocaleString("es-EC")}
-Valor Final del Avalúo: $${Math.round(finalValue).toLocaleString("es-EC")}
+- Enfoque de Mercado (Homologación): ${usd(marketValue)} — peso ${input.weights.market} %
+- Enfoque de Costo (Reposición depreciada): ${usd(costValue)} — peso ${input.weights.cost} %
+- Enfoque de Renta (Capitalización directa): ${usd(incomeValue)} — peso ${input.weights.income} %
+${cadastralValue ? `- Valor Catastral: ${usd(cadastralValue)}` : ""}
+- Valor Final del Avalúo (promedio ponderado definido por el perito): ${usd(finalValue)}
+- Valor de Realización (${input.realizationPercent} % del valor de mercado): ${usd(realizationValue)}
 
-DESGLOSE DEL MÉTODO DE COSTO:
-- Valor del Terreno: $${Math.round(landValue).toLocaleString("es-EC")} (${property.landArea || 0} m² × $${Math.round(landValuePerM2)}/m²)
-- Costo de Construcción Base: $${Math.round(constructionCostBase).toLocaleString("es-EC")} (${property.builtArea || 0} m² × $${Math.round(constructionCostPerM2)}/m²)
-- Depreciación (${input.depreciationMethod}): -$${Math.round(depreciationAmount).toLocaleString("es-EC")} (${depreciationResult.depreciationPercent.toFixed(2)}%)
-  * Edad Cronológica: ${age} años
-  * Vida Útil Total: ${totalUsefulLife} años
-  * Vida Útil Remanente: ${depreciationResult.remainingUsefulLife.toFixed(2)} años
-- Costo de Construcción Depreciado: $${Math.round(constructionCost).toLocaleString("es-EC")}
+ENFOQUE DE MERCADO — HOMOLOGACIÓN (${valuation.market.count} comparables incluidos):
 ${
-  additionalWorksResult.totalDepreciatedValue > 0
-    ? `- Obras Adicionales: $${Math.round(additionalWorksResult.totalDepreciatedValue).toLocaleString("es-EC")}
-  Detalle: ${additionalWorksResult.works.map((w) => `${w.name} ($${Math.round(w.depreciatedValue).toLocaleString("es-EC")})`).join(", ")}`
+  comps.length
+    ? comps
+        .map(
+          (c, i) => `Comparable ${i + 1}${c.included === false ? " (EXCLUIDO del cálculo)" : ""}: ${c.address}
+  Precio ${usd(c.price)}, ${c.area} m², ${usd(c.pricePerM2)}/m²
+  Factores: negociación ${pct(c.negotiationFactor)}, ubicación ${pct(c.locationAdjustment)}, superficie ${pct(c.sizeAdjustment)}, edad ${pct(c.ageAdjustment)}, calidad ${pct(c.qualityAdjustment)}, otros ${pct(c.otherAdjustment)} → factor total ${pct(c.totalFactor)}
+  Precio homologado: ${usd(c.homologatedPricePerM2)}/m²`,
+        )
+        .join("\n")
+    : "No se registraron comparables."
+}
+${
+  valuation.market.count
+    ? `Media homologada: ${usd(valuation.market.meanPricePerM2)}/m²; mediana ${usd(valuation.market.medianPricePerM2)}/m²; coeficiente de variación ${((valuation.market.coefficientOfVariation ?? 0) * 100).toFixed(1)} %.
+Valor indicado = media × ${valuation.subjectArea ?? "N/A"} m² (${property.type === "LAND" ? "área de terreno" : "área construida"}) = ${usd(marketValue)}.`
     : ""
 }
 
-${
-  property.comparables.length > 0
-    ? `ANÁLISIS DE PROPIEDADES COMPARABLES (${property.comparables.length} propiedades):
-${property.comparables
-  .map(
-    (c, i) => `
-Comparable ${i + 1}:
-- Ubicación: ${c.address}
-- Distancia: ${c.distance.toFixed(0)} metros
-- Precio de Lista: $${Math.round(c.price).toLocaleString("es-EC")}
-- Precio por m²: $${Math.round(c.pricePerM2).toLocaleString("es-EC")}
-- Área: ${c.area} m²
-- Dormitorios: ${c.bedrooms || "N/A"}, Baños: ${c.bathrooms || "N/A"}
-- Año de Construcción: ${c.yearBuilt || "N/A"}
-- Ajustes Aplicados:
-  * Ubicación: ${(c.locationAdjustment * 100).toFixed(0)}%
-  * Tamaño: ${(c.sizeAdjustment * 100).toFixed(0)}%
-  * Edad: ${(c.ageAdjustment * 100).toFixed(0)}%
-  * Calidad: ${(c.qualityAdjustment * 100).toFixed(0)}%
-- Precio Ajustado: $${Math.round(c.adjustedPrice).toLocaleString("es-EC")}
-`,
-  )
-  .join("\n")}
-
-Precio Ajustado Promedio: $${Math.round(avgComparablePrice).toLocaleString("es-EC")}
-Rango de Precios: $${Math.round(Math.min(...property.comparables.map((c) => c.adjustedPrice))).toLocaleString("es-EC")} - $${Math.round(Math.max(...property.comparables.map((c) => c.adjustedPrice))).toLocaleString("es-EC")}
-`
-    : "CONDICIÓN LIMITANTE: Datos limitados de comparables disponibles en el mercado local."
-}
+ENFOQUE DE COSTO:
+- Terreno: ${property.landArea || 0} m² × ${usd(valuation.landRate?.valuePerM2)}/m² = ${usd(costD.landValue)} (fuente: ${valuation.landRate ? `${valuation.landRate.label}; ${valuation.landRate.source}` : "no aplicada"})
+- Construcción nueva: ${property.builtArea || 0} m² × ${usd(valuation.constructionRate?.valuePerM2)}/m² = ${usd(costD.replacementCostNew)} (calidad ${input.constructionQuality ? QUALITY_LABELS[input.constructionQuality] : "no indicada"}; fuente: ${valuation.constructionRate ? `${valuation.constructionRate.label}; ${valuation.constructionRate.source}` : "no aplicada"})
+- Depreciación (${input.depreciationMethod}): ${dep ? `${dep.depreciationPercent.toFixed(2)} %` : "N/A"} = -${usd(costD.depreciationAmount)}; edad ${valuation.chronologicalAge} años, vida útil ${valuation.totalUsefulLife} años, valor residual ${input.residualValuePercent} %
+- Obras adicionales depreciadas: ${usd(costD.additionalWorksValue)}
+- Total enfoque de costo: ${usd(costValue)}
 
 ${
-  incomeValue
-    ? `ANÁLISIS DE CAPITALIZACIÓN DE RENTAS:
-- Renta Mensual Estimada: $${Math.round(estimatedMonthlyRent || 0).toLocaleString("es-EC")}
-- Ingreso Bruto Anual: $${Math.round(annualGrossIncome || 0).toLocaleString("es-EC")}
-- Gastos Operativos (${input.operatingExpensesPercent || 25}%): -$${Math.round(operatingExpenses || 0).toLocaleString("es-EC")}
-- Ingreso Neto Anual: $${Math.round(annualNetIncome || 0).toLocaleString("es-EC")}
-- Tasa de Capitalización: ${capitalizationRate}%
-- Valor por Capitalización: $${Math.round(incomeValue).toLocaleString("es-EC")}
-`
-    : ""
+  valuation.income
+    ? `ENFOQUE DE RENTA:
+- Renta mensual: ${usd(input.income!.monthlyRent)}; ingreso bruto potencial anual ${usd(valuation.income.potentialGrossIncome)}
+- Vacancia y morosidad ${input.income!.vacancyPercent} %: -${usd(valuation.income.vacancyLoss)}
+- Gastos operativos ${input.income!.operatingExpensesPercent} %: -${usd(valuation.income.operatingExpenses)}
+- Ingreso neto operativo: ${usd(valuation.income.netOperatingIncome)}; tasa de capitalización ${input.income!.capitalizationRate} %
+- Valor por capitalización: ${usd(valuation.income.value)}`
+    : "ENFOQUE DE RENTA: no aplicado."
 }
+
+JUSTIFICACIÓN DE LA CONCILIACIÓN ESCRITA POR EL PERITO (es su criterio profesional: desarróllala, no la contradigas ni cambies los pesos):
+"""${input.reconciliationNotes}"""
+
+ADVERTENCIAS DEL CÁLCULO (decláralas como CONDICIÓN LIMITANTE cuando corresponda):
+${valuation.warnings.length ? valuation.warnings.map((w) => `- ${w}`).join("\n") : "- Ninguna"}
 
 INSTRUCCIONES:
-Escribe una justificación comprehensiva de 3-4 párrafos explicando:
-1. Análisis de las propiedades comparables y cómo apoyan el valor de mercado
-2. Discusión de los ajustes realizados a los comparables y su justificación
-3. Cómo el método de costo valida o contrasta con el enfoque de mercado
-4. Explicación del método de depreciación usado (${input.depreciationMethod}) y su aplicación
-${incomeValue ? "5. Análisis del enfoque de capitalización de rentas y su relevancia\n6. " : "5. "}Por qué el valor final fue determinado usando la ponderación específica (${incomeValue ? "50% mercado, 30% costo, 20% renta" : "70% mercado, 30% costo"})
-${incomeValue ? "7. " : "6. "}Factores clave que impulsan el valor y factores que afectan el valor de la propiedad
-${incomeValue ? "8. " : "7. "}Condiciones actuales del mercado, tendencias y demanda en el área
-${incomeValue ? "9. " : "8. "}Factores de riesgo y su impacto en la valoración final
-${incomeValue ? "10. " : "9. "}Nivel de confianza en el avalúo y cualquier limitación
-${incomeValue ? "11. " : "10. "}Conclusión final apoyando el valor tasado
+Escribe una justificación de 4-6 párrafos que explique:
+1. El análisis de los comparables, los factores de homologación aplicados y la dispersión de la muestra.
+2. El enfoque de costo: fuentes de los valores unitarios, depreciación y obras adicionales.
+3. ${valuation.income ? "El enfoque de renta y la razonabilidad de la tasa de capitalización." : "Por qué no se aplicó el enfoque de renta."}
+4. La conciliación: por qué el perito asignó esos pesos, basándote en su justificación.
+5. El valor de realización y los factores de riesgo que afectan la liquidez.
+6. Nivel de confianza y condiciones limitantes.
 
 IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5 y Numeral 3.5.6):
-- Sé analítico, basado en datos y específico al referenciar las propiedades comparables y los cálculos.
-- DECLARA EXPLÍCITAMENTE cualquier suposición o condición limitante utilizada en la valoración.
-- Usa frases como: "SUPUESTO: Se asume que...", "CONDICIÓN LIMITANTE: Este avalúo no considera..."
-- Todos los valores monetarios mencionados en el texto deben estar REDONDEADOS AL DÓLAR MÁS CERCANO, SIN CENTAVOS.
-- Ejemplo correcto: "el valor de mercado de $125,000 se determinó..."
-- Ejemplo incorrecto: "el valor de mercado de $125,450.75 se determinó..."
-- Menciona explícitamente cualquier limitación en los datos disponibles y cómo esto afecta la confiabilidad del avalúo.
-- Si no se proporcionaron comparables suficientes (menos de 3), declara: "CONDICIÓN LIMITANTE: El análisis de mercado se basa en [número] comparables, menos del mínimo recomendado de 3-5 propiedades similares."
-- Cumple estrictamente con las normativas de la Superintendencia de Bancos y Seguros (SBS) de Ecuador.
+- Usa ÚNICAMENTE las cifras dadas arriba; NO inventes ni recalcules valores.
+- Todos los valores monetarios deben estar REDONDEADOS AL DÓLAR, SIN CENTAVOS.
+- Usa "SUPUESTO:" y "CONDICIÓN LIMITANTE:" para declarar supuestos y limitaciones.
 
 Escribe en español, tono profesional, adecuado para documentación bancaria.`;
-
 
       // Las tres redacciones son independientes entre sí: se piden en paralelo.
       const [
@@ -606,19 +406,27 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
           cadastralValue,
           realizationValue,
           finalValue,
-          landValue,
-          constructionCost,
-          additionalWorksCost: additionalWorksResult.totalDepreciatedValue,
-          depreciationAmount,
+          marketWeight: input.weights.market,
+          costWeight: input.weights.cost,
+          incomeWeight: input.weights.income,
+          realizationPercent: input.realizationPercent,
+          reconciliationNotes: input.reconciliationNotes,
+          constructionQuality: input.constructionQuality,
+          landValue: costD.landValue,
+          constructionCost: costD.constructionValue,
+          additionalWorksCost: costD.additionalWorksValue,
+          depreciationAmount: costD.depreciationAmount,
           depreciationMethod: input.depreciationMethod,
-          totalUsefulLife,
-          remainingUsefulLife: depreciationResult.remainingUsefulLife,
-          chronologicalAge: age,
-          estimatedMonthlyRent,
-          annualGrossIncome,
-          operatingExpenses,
-          annualNetIncome,
-          capitalizationRate,
+          totalUsefulLife: valuation.totalUsefulLife,
+          remainingUsefulLife: dep
+            ? Math.round(dep.remainingUsefulLife)
+            : null,
+          chronologicalAge: valuation.chronologicalAge,
+          estimatedMonthlyRent: input.income?.monthlyRent,
+          annualGrossIncome: valuation.income?.potentialGrossIncome,
+          operatingExpenses: valuation.income?.operatingExpenses,
+          annualNetIncome: valuation.income?.netOperatingIncome,
+          capitalizationRate: input.income?.capitalizationRate,
           parametersSnapshot,
           environmentDescription,
           technicalDescription,
@@ -639,8 +447,9 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
           reportId: report.id,
           metadata: JSON.stringify({
             finalValue,
+            weights: input.weights,
             depreciationMethod: input.depreciationMethod,
-            additionalWorksCount: additionalWorksResult.works.length,
+            comparablesUsed: valuation.market.count,
           }),
         },
       });

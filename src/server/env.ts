@@ -19,6 +19,8 @@ const envSchema = z.object({
   OPENROUTER_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().min(1),
   GEMINI_MODEL: z.string().default("gemini-3.5-flash"),
+  // Opcional: endpoint alternativo (proxy corporativo o servidor de pruebas).
+  GEMINI_BASE_URL: z.string().url().optional(),
 });
 
 export const env = envSchema.parse(process.env);

@@ -8,6 +8,8 @@ import * as pdf from "./procedures/pdf";
 import * as valuationRequests from "./procedures/valuationRequests";
 import * as additionalWorks from "./procedures/additionalWorks";
 import * as users from "./procedures/users";
+import * as comparables from "./procedures/comparables";
+import * as valuationParams from "./procedures/valuationParams";
 
 export const appRouter = createTRPCRouter({
   // Authentication
@@ -37,6 +39,22 @@ export const appRouter = createTRPCRouter({
   getAdditionalWork: additionalWorks.getAdditionalWork,
   updateAdditionalWork: additionalWorks.updateAdditionalWork,
   deleteAdditionalWork: additionalWorks.deleteAdditionalWork,
+
+  // Comparables (homologación)
+  getComparables: comparables.getComparables,
+  createComparable: comparables.createComparable,
+  updateComparable: comparables.updateComparable,
+  setComparableIncluded: comparables.setComparableIncluded,
+  deleteComparable: comparables.deleteComparable,
+
+  // Tablas paramétricas y datos de valoración
+  listValuationTables: valuationParams.listValuationTables,
+  createConstructionRate: valuationParams.createConstructionRate,
+  retireConstructionRate: valuationParams.retireConstructionRate,
+  createLandZone: valuationParams.createLandZone,
+  retireLandZone: valuationParams.retireLandZone,
+  getValuationInputs: valuationParams.getValuationInputs,
+  previewValuation: valuationParams.previewValuation,
 
   // Photos
   generateUploadUrl: photos.generateUploadUrl,

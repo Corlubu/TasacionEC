@@ -153,6 +153,28 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
     report.depreciationMethod ||
     "N/A";
 
+  // Datos del cálculo (versión 2 del motor). Los informes anteriores no los
+  // tienen y las secciones correspondientes se omiten.
+  const snap: any = report.parametersSnapshot ?? {};
+  const money = (n: number | null | undefined) =>
+    n === null || n === undefined ? "—" : `$${Math.round(n).toLocaleString("es-EC")}`;
+  const money2 = (n: number | null | undefined) =>
+    n === null || n === undefined
+      ? "—"
+      : `$${n.toLocaleString("es-EC", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const weightLabel = (w: number | null | undefined) =>
+    w === null || w === undefined ? "" : `<div style="font-size: 9pt; color: #1e40af; margin-top: 4px;">Ponderación: ${w} %</div>`;
+  const marketData = snap.marketData ?? {};
+  const snapComparables: any[] = Array.isArray(marketData.comparables) ? marketData.comparables : [];
+  const replacementCostNew =
+    snap.costData?.replacementCostNew ??
+    (report.constructionCost ?? 0) + (report.depreciationAmount ?? 0);
+  const rateRow = (label: string, r: any) =>
+    r
+      ? `<tr><td>${label}</td><td>${money2(r.valuePerM2)}/m² — ${r.label}. Fuente: ${r.source}</td></tr>`
+      : "";
+  const calcWarnings: string[] = Array.isArray(snap.warnings) ? snap.warnings : [];
+
   return `
 <!DOCTYPE html>
 <html>
@@ -597,12 +619,14 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       <div class="value-box">
         <div class="value-label">Valor de Mercado</div>
         <div style="font-size: 9pt; color: #64748b; margin-bottom: 6px;">Método de Homologación</div>
-        <div class="value-amount">$${Math.round(report.marketValue || 0).toLocaleString("es-EC")}</div>
+        <div class="value-amount">${money(report.marketValue)}</div>
+        ${weightLabel(report.marketWeight)}
       </div>
       <div class="value-box">
         <div class="value-label">Valor de Costo</div>
         <div style="font-size: 9pt; color: #64748b; margin-bottom: 6px;">Método de Reemplazo</div>
-        <div class="value-amount">$${Math.round(report.costValue || 0).toLocaleString("es-EC")}</div>
+        <div class="value-amount">${money(report.costValue)}</div>
+        ${weightLabel(report.costWeight)}
       </div>
     </div>
     ${
@@ -612,6 +636,7 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       <div class="value-label">Valor de Renta</div>
       <div style="font-size: 9pt; color: #64748b; margin-bottom: 6px;">Método de Capitalización</div>
       <div class="value-amount">$${Math.round(report.incomeValue).toLocaleString("es-EC")}</div>
+      ${weightLabel(report.incomeWeight)}
     </div>
     `
         : ""
@@ -620,6 +645,11 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       <div class="value-label" style="color: #15803d; font-size: 13pt;">VALOR FINAL AVALUADO</div>
       <div class="final-value-amount">$${Math.round(report.finalValue || 0).toLocaleString("es-EC")}</div>
     </div>
+    <table>
+      <tr><th>Concepto</th><th>Valor</th></tr>
+      <tr><td>Valor de Realización${report.realizationPercent ? ` (${report.realizationPercent} % del valor de mercado)` : ""}</td><td>${money(report.realizationValue)}</td></tr>
+      ${report.cadastralValue ? `<tr><td>Valor Catastral (referencial)</td><td>${money(report.cadastralValue)}</td></tr>` : ""}
+    </table>
   </div>
 
   <div class="section">
@@ -694,6 +724,7 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
     <div class="limiting-condition">
       Los valores de comparables utilizados se obtuvieron de ${report.parametersSnapshot?.marketData?.comparablesCount || 0} propiedades similares en el área.
     </div>
+    ${calcWarnings.map((w) => `<div class="limiting-condition">CONDICIÓN LIMITANTE: ${w}</div>`).join("")}
     ${!property.areaAccordingToDeed ? '<div class="limiting-condition">No se proporcionó documentación legal de la propiedad, por lo que las áreas reportadas no han sido verificadas contra escrituras.</div>' : ""}
 
     <h3>4.5 Limitaciones de Responsabilidad</h3>
@@ -784,8 +815,9 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
     <table>
       <tr><th>Concepto</th><th>Valor</th></tr>
       <tr><td>Valor del Terreno</td><td>$${Math.round(report.landValue || 0).toLocaleString("es-EC")}</td></tr>
-      <tr><td>Costo de Construcción</td><td>$${Math.round(report.constructionCost || 0).toLocaleString("es-EC")}</td></tr>
+      <tr><td>Costo de Reposición Nuevo de la Construcción</td><td>${money(replacementCostNew)}</td></tr>
       <tr><td>Depreciación (${metodoDep})</td><td style="color: #dc2626; font-weight: 600;">-$${Math.round(report.depreciationAmount || 0).toLocaleString("es-EC")}</td></tr>
+      <tr><td>Construcción Depreciada</td><td>${money(report.constructionCost)}</td></tr>
       ${report.additionalWorksCost && report.additionalWorksCost > 0 ? `<tr><td>Obras Adicionales</td><td>$${Math.round(report.additionalWorksCost).toLocaleString("es-EC")}</td></tr>` : ""}
       <tr style="background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); font-weight: 700;">
         <td>TOTAL VALOR DE COSTO</td>
@@ -800,8 +832,18 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       <tr><td>Edad Cronológica</td><td>${report.chronologicalAge || 0} años</td></tr>
       <tr><td>Vida Útil Total</td><td>${report.totalUsefulLife || 0} años</td></tr>
       <tr><td>Vida Útil Remanente</td><td>${report.remainingUsefulLife ? report.remainingUsefulLife.toFixed(2) : "0"} años</td></tr>
-      <tr><td>Porcentaje de Depreciación</td><td><strong>${report.depreciationAmount && report.constructionCost ? ((report.depreciationAmount / (report.constructionCost + report.depreciationAmount)) * 100).toFixed(2) : "0"}%</strong></td></tr>
+      <tr><td>Porcentaje de Depreciación</td><td><strong>${(snap.depreciationIndices?.depreciationPercent ?? 0).toFixed(2)}%</strong></td></tr>
     </table>
+    ${
+      snap.rates
+        ? `<h3>Valores Unitarios Aplicados</h3>
+    <table>
+      <tr><th>Concepto</th><th>Valor y fuente</th></tr>
+      ${rateRow("Suelo", snap.rates.land)}
+      ${rateRow("Construcción (reposición nueva)", snap.rates.construction)}
+    </table>`
+        : ""
+    }
   </div>
 
   ${
@@ -822,6 +864,52 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
     </table>
   </div>
   `
+      : ""
+  }
+
+  ${
+    snapComparables.length
+      ? `
+  <div class="section page-break">
+    <h2>11. ENFOQUE DE MERCADO — HOMOLOGACIÓN DE COMPARABLES</h2>
+    <table style="font-size: 8pt;">
+      <tr><th>#</th><th>Dirección</th><th>Precio</th><th>Área m²</th><th>$/m²</th><th>F. neg.</th><th>F. ubic.</th><th>F. sup.</th><th>F. edad</th><th>F. calid.</th><th>F. otros</th><th>F. total</th><th>$/m² homol.</th></tr>
+      ${snapComparables
+        .map(
+          (c: any, i: number) => `<tr${c.included ? "" : ' style="color:#9ca3af"'}><td>${i + 1}</td><td>${c.address}${c.included ? "" : " (excluido)"}</td><td>${money(c.price)}</td><td>${c.area}</td><td>${money2(c.pricePerM2)}</td><td>${c.factors.negotiation}</td><td>${c.factors.location}</td><td>${c.factors.size}</td><td>${c.factors.age}</td><td>${c.factors.quality}</td><td>${c.factors.other}</td><td>${Number(c.totalFactor).toFixed(3)}</td><td><strong>${money2(c.homologatedPricePerM2)}</strong></td></tr>`,
+        )
+        .join("")}
+    </table>
+    <table>
+      <tr><th>Estadístico</th><th>Valor</th></tr>
+      <tr><td>Comparables incluidos</td><td>${marketData.comparablesCount}</td></tr>
+      <tr><td>Media del $/m² homologado</td><td>${money2(marketData.meanPricePerM2)}</td></tr>
+      <tr><td>Mediana</td><td>${money2(marketData.medianPricePerM2)}</td></tr>
+      <tr><td>Desviación estándar</td><td>${money2(marketData.stdDevPricePerM2)}</td></tr>
+      <tr><td>Coeficiente de variación</td><td>${marketData.coefficientOfVariation === null || marketData.coefficientOfVariation === undefined ? "—" : (marketData.coefficientOfVariation * 100).toFixed(1) + " %"}</td></tr>
+      <tr><td>Área de referencia del inmueble</td><td>${marketData.subjectArea ?? "—"} m²</td></tr>
+      <tr style="font-weight: 700;"><td>VALOR INDICADO POR MERCADO</td><td>${money(report.marketValue)}</td></tr>
+    </table>
+    <p style="font-size: 9pt;">Factores mayores que 1 corresponden a comparables inferiores al inmueble valorado y menores que 1 a comparables superiores. El valor indicado es la media del precio homologado por m² multiplicada por el área de referencia del inmueble.</p>
+  </div>`
+      : ""
+  }
+
+  ${
+    report.reconciliationNotes
+      ? `
+  <div class="section">
+    <h2>12. CONCILIACIÓN DE VALORES</h2>
+    <table>
+      <tr><th>Enfoque</th><th>Valor indicado</th><th>Ponderación</th></tr>
+      <tr><td>Mercado (homologación)</td><td>${money(report.marketValue)}</td><td>${report.marketWeight ?? 0} %</td></tr>
+      <tr><td>Costo (reposición depreciada)</td><td>${money(report.costValue)}</td><td>${report.costWeight ?? 0} %</td></tr>
+      <tr><td>Renta (capitalización)</td><td>${money(report.incomeValue)}</td><td>${report.incomeWeight ?? 0} %</td></tr>
+      <tr style="font-weight: 700;"><td>VALOR FINAL CONCILIADO</td><td>${money(report.finalValue)}</td><td>100 %</td></tr>
+    </table>
+    <h3>Justificación del perito</h3>
+    ${toParagraphs(report.reconciliationNotes)}
+  </div>`
       : ""
   }
 
