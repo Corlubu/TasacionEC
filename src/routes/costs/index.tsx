@@ -33,7 +33,6 @@ function CostsPage() {
 
   const propertiesQuery = useQuery(
     trpc.getProperties.queryOptions({
-      token: token!,
       limit: 100,
       offset: 0,
     })

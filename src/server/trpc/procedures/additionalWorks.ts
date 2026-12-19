@@ -1,22 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
-
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
 
 /**
  * Calculate depreciation for additional works
@@ -61,10 +46,9 @@ function calculateAdditionalWorkDepreciation(
   };
 }
 
-export const createAdditionalWork = baseProcedure
+export const createAdditionalWork = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       
       name: z.string(),
@@ -78,8 +62,8 @@ export const createAdditionalWork = baseProcedure
       conservationState: z.enum(["EXCELLENT", "GOOD", "REGULAR", "POOR", "VERY_POOR"]).optional(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property exists and user has access
     const property = await db.property.findUnique({
@@ -107,7 +91,7 @@ export const createAdditionalWork = baseProcedure
       input.conservationState || null
     );
 
-    const { token, propertyId, ...workData } = input;
+    const { propertyId, ...workData } = input;
 
     const additionalWork = await db.additionalWork.create({
       data: {
@@ -138,15 +122,14 @@ export const createAdditionalWork = baseProcedure
     return additionalWork;
   });
 
-export const getAdditionalWorks = baseProcedure
+export const getAdditionalWorks = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     })
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -178,15 +161,14 @@ export const getAdditionalWorks = baseProcedure
     return additionalWorks;
   });
 
-export const getAdditionalWork = baseProcedure
+export const getAdditionalWork = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       workId: z.number(),
     })
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const additionalWork = await db.additionalWork.findUnique({
       where: { id: input.workId },
@@ -214,10 +196,9 @@ export const getAdditionalWork = baseProcedure
     return additionalWork;
   });
 
-export const updateAdditionalWork = baseProcedure
+export const updateAdditionalWork = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       workId: z.number(),
       
       name: z.string().optional(),
@@ -231,8 +212,8 @@ export const updateAdditionalWork = baseProcedure
       conservationState: z.enum(["EXCELLENT", "GOOD", "REGULAR", "POOR", "VERY_POOR"]).optional(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const existingWork = await db.additionalWork.findUnique({
       where: { id: input.workId },
@@ -253,7 +234,7 @@ export const updateAdditionalWork = baseProcedure
       });
     }
 
-    const { token, workId, ...updateData } = input;
+    const { workId, ...updateData } = input;
 
     // Recalculate depreciation if relevant fields changed
     let depreciationUpdate = {};
@@ -301,15 +282,14 @@ export const updateAdditionalWork = baseProcedure
     return updatedWork;
   });
 
-export const deleteAdditionalWork = baseProcedure
+export const deleteAdditionalWork = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       workId: z.number(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const additionalWork = await db.additionalWork.findUnique({
       where: { id: input.workId },

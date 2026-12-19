@@ -33,7 +33,6 @@ function DashboardPage() {
 
   const statsQuery = useQuery(
     trpc.getPropertyStats.queryOptions({
-      token: token!,
     })
   );
 

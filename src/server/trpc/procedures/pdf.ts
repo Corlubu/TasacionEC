@@ -1,26 +1,12 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
 import { s3Client, minioBaseUrl } from "~/server/minio";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
 import crypto from "crypto";
 import { chromium } from "playwright";
-
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
+import { escapeDeep, toParagraphs } from "~/server/utils/html";
 
 async function generatePDFFromHTML(html: string): Promise<Buffer> {
   let browser;
@@ -36,7 +22,26 @@ async function generatePDFFromHTML(html: string): Promise<Buffer> {
       ],
     });
 
-    const page = await browser.newPage();
+    // Sin JavaScript y con red restringida: la página solo puede cargar las
+    // fuentes de Google y las fotos del almacenamiento propio.
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    const allowedOrigins = new Set([
+      new URL(minioBaseUrl).origin,
+      "https://fonts.googleapis.com",
+      "https://fonts.gstatic.com",
+    ]);
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url.startsWith("data:")) return route.continue();
+      try {
+        if (allowedOrigins.has(new URL(url).origin)) return route.continue();
+      } catch {
+        // URL inválida: se bloquea
+      }
+      console.warn("PDF: recurso bloqueado", url);
+      return route.abort();
+    });
 
     await page.setContent(html, {
       waitUntil: "networkidle",
@@ -74,7 +79,13 @@ async function generatePDFFromHTML(html: string): Promise<Buffer> {
   }
 }
 
-function generateReportHTML(report: any, property: any): string {
+function generateReportHTML(rawReport: any, rawProperty: any): string {
+  // Todos los textos se escapan antes de entrar a la plantilla (dirección,
+  // descripciones, textos de la IA, URLs...). Antes se insertaban tal cual y un
+  // campo con HTML podía hacer que el navegador del servidor cargara recursos
+  // internos o archivos locales dentro del PDF.
+  const report = escapeDeep(rawReport);
+  const property = escapeDeep(rawProperty);
   const currentDate = new Date();
   const reportTimestamp = currentDate.toISOString();
   const formattedDate = currentDate.toLocaleDateString("es-EC", {
@@ -707,17 +718,17 @@ function generateReportHTML(report: any, property: any): string {
 
   <div class="section">
     <h2>5. DESCRIPCIÓN DEL ENTORNO</h2>
-    <p>${report.environmentDescription}</p>
+    ${toParagraphs(report.environmentDescription)}
   </div>
 
   <div class="section">
     <h2>6. DESCRIPCIÓN TÉCNICA</h2>
-    <p>${report.technicalDescription}</p>
+    ${toParagraphs(report.technicalDescription)}
   </div>
 
   <div class="section">
     <h2>7. JUSTIFICACIÓN DEL VALOR</h2>
-    <p>${report.valueJustification}</p>
+    ${toParagraphs(report.valueJustification)}
   </div>
 
   ${
@@ -834,15 +845,14 @@ function generateReportHTML(report: any, property: any): string {
   `;
 }
 
-export const generatePDF = baseProcedure
+export const generatePDF = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       reportId: z.number(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const report = await db.valuationReport.findUnique({
       where: { id: input.reportId },

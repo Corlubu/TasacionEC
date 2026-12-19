@@ -1,23 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
-
-// Helper to verify token and get userId
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
 
 // 🚨 MAGIA APLICADA: Helper mejorado para procesar campos numéricos
 // Convierte strings vacíos a undefined (para evitar que Prisma guarde un 0 por error)
@@ -29,10 +13,9 @@ const optionalNumber = z.preprocess((val) => {
   return parsed;
 }, z.number().optional());
 
-export const createProperty = baseProcedure
+export const createProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       // Basic Information
       address: z.string(),
       city: z.string(),
@@ -278,11 +261,10 @@ export const createProperty = baseProcedure
       hasEncumbrances: z.boolean().optional(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const {
-      token,
       financialInstitution,
       branchOffice,
       creditOfficer,
@@ -347,10 +329,9 @@ export const createProperty = baseProcedure
     return property;
   });
 
-export const getProperties = baseProcedure
+export const getProperties = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       status: z
         .enum([
           "DRAFT",
@@ -364,8 +345,8 @@ export const getProperties = baseProcedure
       offset: z.number().default(0),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const where: any = { userId };
     if (input.status) {
@@ -393,15 +374,14 @@ export const getProperties = baseProcedure
     return { properties, total };
   });
 
-export const getProperty = baseProcedure
+export const getProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -448,14 +428,13 @@ export const getProperty = baseProcedure
     return property;
   });
 
-export const getPropertyStats = baseProcedure
+export const getPropertyStats = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const [
       totalProperties,
@@ -494,10 +473,9 @@ export const getPropertyStats = baseProcedure
     };
   });
 
-export const updateProperty = baseProcedure
+export const updateProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       // Basic Information
       address: z.string().optional(),
@@ -750,8 +728,8 @@ export const updateProperty = baseProcedure
       status: z.string().optional(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const existingProperty = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -779,7 +757,6 @@ export const updateProperty = baseProcedure
     }
 
     const {
-      token,
       propertyId,
       financialInstitution,
       branchOffice,
@@ -861,15 +838,14 @@ export const updateProperty = baseProcedure
     return property;
   });
 
-export const deleteProperty = baseProcedure
+export const deleteProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -913,10 +889,9 @@ export const deleteProperty = baseProcedure
     return { success: true };
   });
 
-export const importProperties = baseProcedure
+export const importProperties = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       properties: z.array(
         z.object({
           // Basic Information
@@ -1116,8 +1091,8 @@ export const importProperties = baseProcedure
       ),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const results = {
       created: 0,

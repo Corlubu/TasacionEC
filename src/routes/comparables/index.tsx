@@ -78,7 +78,6 @@ function ComparablesPage() {
   const searchQuery = useQuery(
     trpc.searchPropertiesNearLocation.queryOptions(
       {
-        token: token!,
         latitude: searchLocation?.lat || 0,
         longitude: searchLocation?.lng || 0,
         radiusKm: searchParams.radius || 5,

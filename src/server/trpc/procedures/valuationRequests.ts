@@ -1,27 +1,11 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
 
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
-
-export const createValuationRequest = baseProcedure
+export const createValuationRequest = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       
       // Requesting Entity
@@ -59,8 +43,8 @@ export const createValuationRequest = baseProcedure
       requiredDate: z.string().datetime().optional(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property exists and user has access
     const property = await db.property.findUnique({
@@ -90,7 +74,7 @@ export const createValuationRequest = baseProcedure
       });
     }
 
-    const { token, propertyId, requiredDate, ...requestData } = input;
+    const { propertyId, requiredDate, ...requestData } = input;
 
     const valuationRequest = await db.valuationRequest.create({
       data: {
@@ -118,15 +102,14 @@ export const createValuationRequest = baseProcedure
     return valuationRequest;
   });
 
-export const getValuationRequest = baseProcedure
+export const getValuationRequest = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     })
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -161,10 +144,9 @@ export const getValuationRequest = baseProcedure
     return property.valuationRequest;
   });
 
-export const updateValuationRequest = baseProcedure
+export const updateValuationRequest = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       
       // Requesting Entity
@@ -202,8 +184,8 @@ export const updateValuationRequest = baseProcedure
       requiredDate: z.string().datetime().optional(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -231,7 +213,7 @@ export const updateValuationRequest = baseProcedure
       });
     }
 
-    const { token, propertyId, requiredDate, ...updateData } = input;
+    const { propertyId, requiredDate, ...updateData } = input;
 
     const updatedRequest = await db.valuationRequest.update({
       where: { propertyId: input.propertyId },
@@ -256,15 +238,14 @@ export const updateValuationRequest = baseProcedure
     return updatedRequest;
   });
 
-export const deleteValuationRequest = baseProcedure
+export const deleteValuationRequest = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     })
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },

@@ -12,6 +12,14 @@ import SuperJSON from "superjson";
 
 import { AppRouter } from "~/server/trpc/root";
 import { getQueryClient } from "./query-client";
+import { useAuthStore } from "~/stores/auth-store";
+
+// El token viaja en la cabecera Authorization, nunca en el input (que en las
+// consultas GET terminaría en la URL, el historial y los logs del servidor).
+function authHeaders(): Record<string, string> {
+  const token = useAuthStore.getState().token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 // Now, with the newer @trpc/tanstack-react-query package, we no longer need createTRPCReact.
 // We use createTRPCContext instead.
@@ -40,6 +48,7 @@ export function TRPCReactProvider(props: { children: React.ReactNode }) {
           false: httpBatchStreamLink({
             transformer: SuperJSON,
             url: getBaseUrl() + "/trpc",
+            headers: authHeaders,
           }),
           true: httpSubscriptionLink({
             transformer: SuperJSON,

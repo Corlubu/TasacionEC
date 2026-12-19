@@ -27,7 +27,6 @@ export function PhotoGallery({
 
   const photosQuery = useQuery(
     trpc.getPropertyPhotos.queryOptions({
-      token: token!,
       propertyId,
     }),
   );
@@ -90,7 +89,6 @@ export function PhotoGallery({
 
       // Generate batch upload URLs
       const result = await generateBatchUrlsMutation.mutateAsync({
-        token: token!,
         propertyId,
         files: fileData,
       });
@@ -121,7 +119,6 @@ export function PhotoGallery({
 
           // Confirm upload in database
           await confirmUploadMutation.mutateAsync({
-            token: token!,
             propertyId,
             objectKey: urlData.objectKey,
             category: urlData.category,
@@ -146,14 +143,13 @@ export function PhotoGallery({
         // Invalidate the photos query
         await queryClient.invalidateQueries({
           queryKey: trpc.getPropertyPhotos.queryKey({
-            token: token!,
             propertyId,
           }),
         });
 
         // Also invalidate the property query to update photo count in parent components
         await queryClient.invalidateQueries({
-          queryKey: trpc.getProperty.queryKey({ token: token!, propertyId }),
+          queryKey: trpc.getProperty.queryKey({ propertyId }),
         });
 
         // Call the callback if provided
@@ -186,20 +182,18 @@ export function PhotoGallery({
     if (window.confirm("¿Estás seguro de que deseas eliminar esta foto?")) {
       try {
         await deletePhotoMutation.mutateAsync({
-          token: token!,
           photoId,
         });
 
         // Invalidate queries to refresh the UI
         await queryClient.invalidateQueries({
           queryKey: trpc.getPropertyPhotos.queryKey({
-            token: token!,
             propertyId,
           }),
         });
 
         await queryClient.invalidateQueries({
-          queryKey: trpc.getProperty.queryKey({ token: token!, propertyId }),
+          queryKey: trpc.getProperty.queryKey({ propertyId }),
         });
 
         onPhotosChange?.();

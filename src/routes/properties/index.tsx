@@ -23,7 +23,6 @@ function PropertiesPage() {
 
   const propertiesQuery = useQuery(
     trpc.getProperties.queryOptions({
-      token: token!,
       limit: 50,
       offset: 0,
     })

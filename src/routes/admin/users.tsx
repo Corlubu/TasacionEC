@@ -45,7 +45,7 @@ function UsersAdminPage() {
     }
   }, [isAuthenticated, user, navigate]);
 
-  const usersQuery = useQuery(trpc.getUsers.queryOptions({ token: token! }));
+  const usersQuery = useQuery(trpc.getUsers.queryOptions());
 
   const updateUserRoleMutation = useMutation(
     trpc.updateUserRole.mutationOptions({
@@ -79,7 +79,6 @@ function UsersAdminPage() {
   ) => {
     if (window.confirm(`¿Estás seguro de cambiar el rol a ${newRole}?`)) {
       updateUserRoleMutation.mutate({
-        token: token!,
         userId,
         role: newRole,
       });
@@ -93,7 +92,6 @@ function UsersAdminPage() {
       return;
     }
     createUserMutation.mutate({
-      token: token!,
       ...formData,
     });
   };

@@ -37,7 +37,7 @@ function ReviewsInboxPage() {
   }, [isAuthenticated, user, navigate]);
 
   const pendingQuery = useQuery(
-    trpc.getPendingReviews.queryOptions({ token: token! }),
+    trpc.getPendingReviews.queryOptions(),
   );
 
   const formatCurrency = (val: number | null | undefined) => {

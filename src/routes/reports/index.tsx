@@ -37,7 +37,6 @@ function ReportsPage() {
 
   const reportsQuery = useQuery(
     trpc.getReports.queryOptions({
-      token: token!,
       status: statusFilter,
       limit: 50,
       offset: 0,

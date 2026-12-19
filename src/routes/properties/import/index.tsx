@@ -100,7 +100,6 @@ function ImportPropertiesPage() {
     if (!parsedData) return;
 
     importMutation.mutate({
-      token: token!,
       properties: parsedData,
     });
   };

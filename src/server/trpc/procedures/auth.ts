@@ -1,10 +1,9 @@
 import { z } from "zod";
 import bcryptjs from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { baseProcedure, protectedProcedure } from "../main";
+import { signToken } from "~/server/auth/jwt";
 import { db } from "~/server/db";
-import { env } from "~/server/env";
 
 export const signup = baseProcedure
   .input(
@@ -41,9 +40,7 @@ export const signup = baseProcedure
     });
 
     // Generate JWT
-    const token = jwt.sign({ userId: user.id }, env.JWT_SECRET, {
-      expiresIn: "30d",
-    });
+    const token = signToken(user.id);
 
     return {
       token,
@@ -87,9 +84,7 @@ export const login = baseProcedure
     }
 
     // Generate JWT
-    const token = jwt.sign({ userId: user.id }, env.JWT_SECRET, {
-      expiresIn: "30d",
-    });
+    const token = signToken(user.id);
 
     return {
       token,
@@ -102,38 +97,4 @@ export const login = baseProcedure
     };
   });
 
-export const getCurrentUser = baseProcedure
-  .input(
-    z.object({
-      token: z.string(),
-    })
-  )
-  .query(async ({ input }) => {
-    try {
-      const verified = jwt.verify(input.token, env.JWT_SECRET);
-      const parsed = z.object({ userId: z.number() }).parse(verified);
-
-      const user = await db.user.findUnique({
-        where: { id: parsed.userId },
-      });
-
-      if (!user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "User not found",
-        });
-      }
-
-      return {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-      };
-    } catch (error) {
-      throw new TRPCError({
-        code: "UNAUTHORIZED",
-        message: "Invalid or expired token",
-      });
-    }
-  });
+export const getCurrentUser = protectedProcedure.query(({ ctx }) => ctx.user);

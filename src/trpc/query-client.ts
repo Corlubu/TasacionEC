@@ -1,11 +1,33 @@
 import {
   defaultShouldDehydrateQuery,
+  MutationCache,
+  QueryCache,
   QueryClient,
 } from "@tanstack/react-query";
+import { TRPCClientError } from "@trpc/client";
+import { useAuthStore } from "~/stores/auth-store";
+
+// Si el servidor responde UNAUTHORIZED (token expirado o inválido), se cierra
+// la sesión local y se envía al usuario al login.
+function handleAuthError(error: unknown) {
+  if (typeof window === "undefined") return;
+  if (
+    error instanceof TRPCClientError &&
+    (error.data as { code?: string } | undefined)?.code === "UNAUTHORIZED" &&
+    useAuthStore.getState().token
+  ) {
+    useAuthStore.getState().clearAuth();
+    if (!window.location.pathname.startsWith("/login")) {
+      window.location.href = "/login";
+    }
+  }
+}
 import SuperJSON from "superjson";
 
 const createQueryClient = () =>
   new QueryClient({
+    queryCache: new QueryCache({ onError: handleAuthError }),
+    mutationCache: new MutationCache({ onError: handleAuthError }),
     defaultOptions: {
       queries: {
         // With SSR, we usually want to set some default staleTime

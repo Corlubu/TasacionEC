@@ -32,7 +32,7 @@ export const Route = createFileRoute("/properties/$propertyId/")({
 function PropertyDetailPage() {
   const { propertyId } = Route.useParams();
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
   const [activeTab, setActiveTab] = useState<"details" | "photos" | "report">(
     "details",
@@ -52,7 +52,6 @@ function PropertyDetailPage() {
 
   const propertyQuery = useQuery(
     trpc.getProperty.queryOptions({
-      token: token!,
       propertyId: parseInt(propertyId),
     }),
   );
@@ -137,17 +136,24 @@ function PropertyDetailPage() {
 
   const property = propertyQuery.data;
   const report = property?.valuationReports?.[0];
+  // Segregación de funciones: el autor envía a revisión; un supervisor o
+  // administrador distinto del autor aprueba o rechaza (el servidor también
+  // lo valida).
+  const isReportAuthor = !!report && report.userId === user?.id;
+  const canReview =
+    !!report &&
+    !isReportAuthor &&
+    (user?.role === "ADMIN" || user?.role === "SUPERVISOR");
 
   const handleGenerateReport = () => {
     if (!property) return;
     toast.loading("Generando reporte con IA...", { duration: 2000 });
-    generateReportMutation.mutate({ token: token!, propertyId: property.id });
+    generateReportMutation.mutate({ propertyId: property.id });
   };
 
   const handleUpdateProperty = (data: any) => {
     if (!property) return;
     updatePropertyMutation.mutate({
-      token: token!,
       propertyId: property.id,
       ...data,
     });
@@ -161,7 +167,6 @@ function PropertyDetailPage() {
       )
     ) {
       updatePropertyMutation.mutate({
-        token: token!,
         propertyId: property.id,
         status: "COMPLETED",
       });
@@ -205,7 +210,7 @@ function PropertyDetailPage() {
     }
 
     toast.loading("Generando PDF profesional...", { duration: 2000 });
-    generatePDFMutation.mutate({ token: token!, reportId: report.id });
+    generatePDFMutation.mutate({ reportId: report.id });
   };
 
   // FUNCIONES DEL FLUJO DE APROBACIÓN
@@ -217,7 +222,6 @@ function PropertyDetailPage() {
       )
     ) {
       updateReportStatusMutation.mutate({
-        token: token!,
         reportId: report.id,
         status: "PENDING_APPROVAL",
         rejectionReason: null,
@@ -233,7 +237,6 @@ function PropertyDetailPage() {
       )
     ) {
       updateReportStatusMutation.mutate({
-        token: token!,
         reportId: report.id,
         status: "APPROVED",
       });
@@ -247,7 +250,6 @@ function PropertyDetailPage() {
       return;
     }
     updateReportStatusMutation.mutate({
-      token: token!,
       reportId: report.id,
       status: "REJECTED",
       rejectionReason: rejectComment,
@@ -689,8 +691,9 @@ function PropertyDetailPage() {
                 {/* Botones de Acción según el Estado */}
                 <div className="flex items-center space-x-3">
                   {/* Para el Perito: Enviar a Revisión */}
-                  {(report.status === "DRAFT" ||
-                    report.status === "REJECTED") && (
+                  {isReportAuthor &&
+                    (report.status === "DRAFT" ||
+                      report.status === "REJECTED") && (
                     <button
                       onClick={handleSendToReview}
                       disabled={updateReportStatusMutation.isPending}
@@ -702,7 +705,7 @@ function PropertyDetailPage() {
                   )}
 
                   {/* Para el Supervisor: Aprobar o Rechazar */}
-                  {report.status === "PENDING_APPROVAL" && (
+                  {canReview && report.status === "PENDING_APPROVAL" && (
                     <>
                       <button
                         onClick={handleApproveReport}

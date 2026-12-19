@@ -69,7 +69,6 @@ function CapturePage() {
     }
 
     createPropertyMutation.mutate({
-      token: token!,
       ...data,
       latitude: location.lat,
       longitude: location.lng,
