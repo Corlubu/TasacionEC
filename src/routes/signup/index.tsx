@@ -34,9 +34,9 @@ function SignupPage() {
       onSuccess: (result) => {
         setAuth(result.user);
         toast.success("¡Cuenta creada exitosamente!");
-        navigate({ to: "/dashboard" });
+        void navigate({ to: "/dashboard" });
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al crear la cuenta");
       },
     })
@@ -81,7 +81,7 @@ function SignupPage() {
             Crear Cuenta
           </h2>
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-5">
             <div>
               <label
                 htmlFor="name"

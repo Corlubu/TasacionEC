@@ -11,6 +11,7 @@ import {
 import { chromium } from "playwright";
 import QRCode from "qrcode";
 import { escapeDeep, escapeHtml, toParagraphs } from "~/server/utils/html";
+import type { buildParametersSnapshot } from "~/server/valuation/resolve";
 import { isReviewer } from "../main";
 import {
   DEFAULT_TEMPLATE,
@@ -114,9 +115,21 @@ async function generatePDFFromHTML(html: string): Promise<Buffer> {
   }
 }
 
+/** Vista tolerante del snapshot: los informes antiguos no tienen todos los campos. */
+type SnapshotV2 = ReturnType<typeof buildParametersSnapshot>;
+type SnapshotView = {
+  marketData?: Partial<SnapshotV2["marketData"]>;
+  costData?: Partial<SnapshotV2["costData"]>;
+  depreciationIndices?: Partial<SnapshotV2["depreciationIndices"]>;
+  rates?: Partial<SnapshotV2["rates"]>;
+  warnings?: string[];
+};
+type SnapshotComparable = SnapshotV2["marketData"]["comparables"][number];
+type AppliedRateView = NonNullable<SnapshotV2["rates"]["construction"]>;
+
 function generateReportHTML(
-  rawReport: any,
-  rawProperty: any,
+  rawReport: ReportForPdf,
+  rawProperty: ReportForPdf["property"],
   seal: PdfSeal | null,
   qrDataUrl: string | null,
 ): string {
@@ -172,32 +185,23 @@ function generateReportHTML(
     APPROVED: "Aprobado",
   };
   const translateDepMethod: Record<string, string> = {
-    STRAIGHT_LINE: "Línea Recta",
-    ROSS_HEIDECK: "Ross-Heideck",
-    KUFNER: "Kufner",
+    "Ross-Heidecke": "Ross-Heidecke",
+    Lineal: "Línea recta",
   };
 
-  const tipoPropiedad = translateType[property.type] || property.type || "N/A";
-  const regimen =
-    translateRegime[property.propertyRegime] ||
-    property.propertyRegime ||
-    "N/A";
-  const nivelSocio =
-    translateLevel[property.socioeconomicLevel] ||
-    property.socioeconomicLevel ||
-    "N/A";
-  const objetoAvaluo =
-    translateObject[report.valuationObject] || report.valuationObject || "N/A";
-  const estadoReporte =
-    translateStatus[report.status] || report.status || "N/A";
-  const metodoDep =
-    translateDepMethod[report.depreciationMethod] ||
-    report.depreciationMethod ||
-    "N/A";
+
+  const label = (map: Record<string, string>, v: string | null | undefined) =>
+    v ? (map[v] ?? v) : "N/A";
+  const tipoPropiedad = label(translateType, property.type);
+  const regimen = label(translateRegime, property.propertyRegime);
+  const nivelSocio = label(translateLevel, property.socioeconomicLevel);
+  const objetoAvaluo = label(translateObject, report.valuationObject);
+  const estadoReporte = label(translateStatus, report.status);
+  const metodoDep = label(translateDepMethod, report.depreciationMethod);
 
   // Datos del cálculo (versión 2 del motor). Los informes anteriores no los
   // tienen y las secciones correspondientes se omiten.
-  const snap: any = report.parametersSnapshot ?? {};
+  const snap = (report.parametersSnapshot ?? {}) as SnapshotView;
   const money = (n: number | null | undefined) =>
     n === null || n === undefined ? "—" : `$${Math.round(n).toLocaleString("es-EC")}`;
   const money2 = (n: number | null | undefined) =>
@@ -207,11 +211,11 @@ function generateReportHTML(
   const weightLabel = (w: number | null | undefined) =>
     w === null || w === undefined ? "" : `<div style="font-size: 9pt; color: #1e40af; margin-top: 4px;">Ponderación: ${w} %</div>`;
   const marketData = snap.marketData ?? {};
-  const snapComparables: any[] = Array.isArray(marketData.comparables) ? marketData.comparables : [];
+  const snapComparables: SnapshotComparable[] = Array.isArray(marketData.comparables) ? marketData.comparables : [];
   const replacementCostNew =
     snap.costData?.replacementCostNew ??
     (report.constructionCost ?? 0) + (report.depreciationAmount ?? 0);
-  const rateRow = (label: string, r: any) =>
+  const rateRow = (label: string, r: AppliedRateView | null | undefined) =>
     r
       ? `<tr><td>${label}</td><td>${money2(r.valuePerM2)}/m² — ${r.label}. Fuente: ${r.source}</td></tr>`
       : "";
@@ -830,7 +834,7 @@ function generateReportHTML(
       Las medidas y áreas reportadas se basan en ${property.areaOnSite ? "mediciones realizadas en sitio" : "información proporcionada por el propietario o documentos legales"}.
     </div>
     <div class="limiting-condition">
-      El enfoque de mercado se basó en ${snapComparables.length || report.parametersSnapshot?.marketData?.comparablesCount || 0} comparable(s) homologado(s).
+      El enfoque de mercado se basó en ${snapComparables.length || marketData.comparablesCount || 0} comparable(s) homologado(s).
     </div>
     ${calcWarnings.map((w) => `<div class="limiting-condition">CONDICIÓN LIMITANTE: ${w}</div>`).join("")}
     ${!property.areaAccordingToDeed ? '<div class="limiting-condition">No se proporcionó documentación legal de la propiedad, por lo que las áreas reportadas no han sido verificadas contra escrituras.</div>' : ""}
@@ -872,7 +876,7 @@ function generateReportHTML(
     <div class="photo-gallery">
       <div class="photo-grid">
         ${property.photos
-          .map((photo: any) => {
+          .map((photo) => {
             const categoryLabels: Record<string, string> = {
               facade: "Fachada",
               interior: "Interior",
@@ -976,7 +980,7 @@ function generateReportHTML(
       <tr><th>#</th><th>Dirección</th><th>Precio</th><th>Área m²</th><th>$/m²</th><th>F. neg.</th><th>F. ubic.</th><th>F. sup.</th><th>F. edad</th><th>F. calid.</th><th>F. otros</th><th>F. total</th><th>$/m² homol.</th></tr>
       ${snapComparables
         .map(
-          (c: any, i: number) => `<tr${c.included ? "" : ' style="color:#9ca3af"'}><td>${i + 1}</td><td>${c.address}${c.included ? "" : " (excluido)"}</td><td>${money(c.price)}</td><td>${c.area}</td><td>${money2(c.pricePerM2)}</td><td>${c.factors.negotiation}</td><td>${c.factors.location}</td><td>${c.factors.size}</td><td>${c.factors.age}</td><td>${c.factors.quality}</td><td>${c.factors.other}</td><td>${Number(c.totalFactor).toFixed(3)}</td><td><strong>${money2(c.homologatedPricePerM2)}</strong></td></tr>`,
+          (c, i) => `<tr${c.included ? "" : ' style="color:#9ca3af"'}><td>${i + 1}</td><td>${c.address}${c.included ? "" : " (excluido)"}</td><td>${money(c.price)}</td><td>${c.area}</td><td>${money2(c.pricePerM2)}</td><td>${c.factors.negotiation}</td><td>${c.factors.location}</td><td>${c.factors.size}</td><td>${c.factors.age}</td><td>${c.factors.quality}</td><td>${c.factors.other}</td><td>${Number(c.totalFactor).toFixed(3)}</td><td><strong>${money2(c.homologatedPricePerM2)}</strong></td></tr>`,
         )
         .join("")}
     </table>

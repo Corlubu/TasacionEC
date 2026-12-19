@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import type { Prisma } from "@prisma/client";
 import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
 import { withSignedPhotoUrls } from "~/server/storage";
@@ -284,13 +285,23 @@ export const createProperty = protectedProcedure
       ...propertyData
     } = input;
 
+    // `purpose` es obligatorio en la solicitud: antes se intentaba crearla
+    // sin él y Prisma fallaba con un error 500.
+    if ((financialInstitution || clientName) && !purpose) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "Indica el propósito del avalúo para registrar los datos de la solicitud.",
+      });
+    }
+
     const property = await db.property.create({
       data: {
         ...propertyData,
         userId,
         status: "DRAFT",
         valuationRequest:
-          financialInstitution || clientName || purpose
+          purpose
             ? {
                 create: {
                   financialInstitution,
@@ -349,7 +360,7 @@ export const getProperties = protectedProcedure
   .query(async ({ input, ctx }) => {
     const userId = ctx.user.id;
 
-    const where: any = { userId };
+    const where: Prisma.PropertyWhereInput = { userId };
     if (input.status) {
       where.status = input.status;
     }
@@ -364,6 +375,8 @@ export const getProperties = protectedProcedure
               valuationReports: true,
             },
           },
+          // La página de costos resume las obras adicionales de cada inmueble.
+          additionalWorks: true,
         },
         orderBy: { createdAt: "desc" },
         take: input.limit,
@@ -735,6 +748,7 @@ export const updateProperty = protectedProcedure
 
     const existingProperty = await db.property.findUnique({
       where: { id: input.propertyId },
+      include: { valuationRequest: { select: { id: true } } },
     });
 
     if (!existingProperty) {
@@ -802,12 +816,18 @@ export const updateProperty = protectedProcedure
 
     const requestData = Object.fromEntries(
       Object.entries(rawRequestData).filter(([_, v]) => v !== undefined),
-    );
+    ) as Prisma.ValuationRequestUpdateWithoutPropertyInput;
 
     const hasRequestData = Object.keys(requestData).length > 0;
 
-    console.log("📥 2. BACKEND RECIBIÓ SOLICITUD:", requestData);
-    console.log("❓ ¿Hará el Upsert?:", hasRequestData);
+    // Crear la solicitud exige el propósito (campo obligatorio).
+    if (hasRequestData && !existingProperty.valuationRequest && !purpose) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "Indica el propósito del avalúo para registrar los datos de la solicitud.",
+      });
+    }
 
     const property = await db.property.update({
       where: { id: input.propertyId },
@@ -817,7 +837,10 @@ export const updateProperty = protectedProcedure
           ? {
               valuationRequest: {
                 upsert: {
-                  create: requestData,
+                  create: {
+                    ...requestData,
+                    purpose: purpose!,
+                  } as Prisma.ValuationRequestCreateWithoutPropertyInput,
                   update: requestData,
                 },
               },
@@ -1103,9 +1126,7 @@ export const importProperties = protectedProcedure
       errors: [] as { index: number; error: string; address: string }[],
     };
 
-    for (let i = 0; i < input.properties.length; i++) {
-      const propertyData = input.properties[i];
-
+    for (const [i, propertyData] of input.properties.entries()) {
       try {
         if (propertyData.existingPropertyId) {
           const existing = await db.property.findUnique({
@@ -1161,11 +1182,11 @@ export const importProperties = protectedProcedure
 
           results.created++;
         }
-      } catch (error: any) {
+      } catch (error) {
         results.failed++;
         results.errors.push({
           index: i,
-          error: error.message || "Unknown error",
+          error: error instanceof Error ? error.message : "Unknown error",
           address: propertyData.address,
         });
       }

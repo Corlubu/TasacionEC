@@ -27,7 +27,7 @@ function CostsPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -194,7 +194,7 @@ function CostsPage() {
               Las obras adicionales como piscinas, pérgolas o garajes se pueden agregar desde el detalle de cada propiedad
             </p>
             <button
-              onClick={() => navigate({ to: "/properties" })}
+              onClick={() => void navigate({ to: "/properties" })}
               className="bg-gradient-to-r from-blue-600 to-blue-700 text-white px-8 py-3 rounded-lg font-semibold hover:from-blue-700 hover:to-blue-800 transition-all"
             >
               Ver Propiedades
@@ -243,7 +243,7 @@ function CostsPage() {
                         </div>
                       </div>
                       <button
-                        onClick={() => navigate({ to: `/properties/${property.id}` })}
+                        onClick={() => void navigate({ to: `/properties/${property.id}` })}
                         className="flex items-center space-x-2 bg-white text-blue-600 px-4 py-2 rounded-lg font-semibold hover:bg-blue-50 transition-colors"
                       >
                         <span>Ver Propiedad</span>
@@ -385,7 +385,7 @@ function CostsPage() {
                 año de construcción y estado de conservación.
               </p>
               <button
-                onClick={() => navigate({ to: "/properties" })}
+                onClick={() => void navigate({ to: "/properties" })}
                 className="flex items-center space-x-2 text-blue-600 font-semibold hover:text-blue-700 transition-colors"
               >
                 <span>Ir a Propiedades</span>

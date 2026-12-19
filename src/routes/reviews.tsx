@@ -27,12 +27,12 @@ function ReviewsInboxPage() {
   // Protección de Ruta Doble
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
       return;
     }
     if (user?.role !== "ADMIN" && user?.role !== "SUPERVISOR") {
       toast.error("Acceso denegado. Área exclusiva de revisión.");
-      navigate({ to: "/dashboard" });
+      void navigate({ to: "/dashboard" });
     }
   }, [isAuthenticated, user, navigate]);
 
@@ -133,7 +133,7 @@ function ReviewsInboxPage() {
                 <div className="border-t border-gray-100 bg-gray-50 p-6 md:border-l md:border-t-0 md:bg-white">
                   <button
                     onClick={() =>
-                      navigate({ to: `/properties/${report.propertyId}` })
+                      void navigate({ to: `/properties/${report.propertyId}` })
                     }
                     className="flex w-full items-center justify-center space-x-2 rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white transition-all hover:bg-blue-700 md:w-auto"
                   >

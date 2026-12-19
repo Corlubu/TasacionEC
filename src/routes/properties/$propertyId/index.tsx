@@ -24,7 +24,7 @@ import {
 import { useEffect, useState, useMemo } from "react";
 import toast from "react-hot-toast";
 import { PhotoGallery } from "~/components/PhotoGallery";
-import { PropertyForm } from "~/components/PropertyForm";
+import { PropertyForm, type PropertyFormData } from "~/components/PropertyForm";
 import { ComparablesManager } from "~/components/ComparablesManager";
 import { GenerateReportModal } from "~/components/GenerateReportModal";
 import { ReportDocumentPanel } from "~/components/ReportDocumentPanel";
@@ -50,7 +50,7 @@ function PropertyDetailPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate]);
 
@@ -64,10 +64,10 @@ function PropertyDetailPage() {
     trpc.updateProperty.mutationOptions({
       onSuccess: () => {
         toast.success("Propiedad actualizada exitosamente");
-        propertyQuery.refetch();
+        void propertyQuery.refetch();
         setShowForm(false);
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al actualizar la propiedad");
       },
     }),
@@ -78,11 +78,11 @@ function PropertyDetailPage() {
     trpc.updateReportStatus.mutationOptions({
       onSuccess: () => {
         toast.success("Estado del reporte actualizado");
-        propertyQuery.refetch();
+        void propertyQuery.refetch();
         setShowRejectModal(false);
         setRejectComment("");
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al actualizar el reporte");
       },
     }),
@@ -104,11 +104,12 @@ function PropertyDetailPage() {
     setShowGenerateModal(true);
   };
 
-  const handleUpdateProperty = (data: any) => {
+  const handleUpdateProperty = (data: PropertyFormData) => {
     if (!property) return;
     updatePropertyMutation.mutate({
       propertyId: property.id,
       ...data,
+      inspectionDate: data.inspectionDate ? new Date(data.inspectionDate) : undefined,
     });
   };
 
@@ -234,7 +235,7 @@ function PropertyDetailPage() {
         {/* Header */}
         <div className="mb-8">
           <button
-            onClick={() => navigate({ to: "/properties" })}
+            onClick={() => void navigate({ to: "/properties" })}
             className="mb-4 inline-flex items-center font-semibold text-blue-600 hover:text-blue-700"
           >
             ← Volver a Propiedades
@@ -446,7 +447,7 @@ function PropertyDetailPage() {
             <div className="space-y-6 lg:col-span-2">
               <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 <div className="flex h-64 items-center justify-center bg-gradient-to-br from-blue-500 to-purple-600">
-                  {property.photos.length > 0 ? (
+                  {property.photos[0] ? (
                     <img
                       src={property.photos[0].url}
                       alt={property.address}
@@ -584,7 +585,7 @@ function PropertyDetailPage() {
           <PhotoGallery
             propertyId={property.id}
             propertyStatus={property.status}
-            onPhotosChange={() => propertyQuery.refetch()}
+            onPhotosChange={() => void propertyQuery.refetch()}
           />
         ) : activeTab === "comparables" ? (
           <ComparablesManager propertyId={property.id} />

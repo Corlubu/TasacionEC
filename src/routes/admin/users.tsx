@@ -15,6 +15,8 @@ import {
 import toast from "react-hot-toast";
 import { useEffect, useState } from "react";
 
+type UserRoleValue = "APPRAISER" | "SUPERVISOR" | "ADMIN";
+
 export const Route = createFileRoute("/admin/users")({
   component: UsersAdminPage,
 });
@@ -36,12 +38,12 @@ function UsersAdminPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
       return;
     }
     if (user?.role !== "ADMIN") {
       toast.error("Acceso denegado. Solo administradores.");
-      navigate({ to: "/dashboard" });
+      void navigate({ to: "/dashboard" });
     }
   }, [isAuthenticated, user, navigate]);
 
@@ -51,9 +53,9 @@ function UsersAdminPage() {
     trpc.updateUserRole.mutationOptions({
       onSuccess: () => {
         toast.success("Rol de usuario actualizado");
-        queryClient.invalidateQueries();
+        void queryClient.invalidateQueries();
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al actualizar el rol");
       },
     }),
@@ -65,9 +67,9 @@ function UsersAdminPage() {
         toast.success("¡Usuario creado exitosamente!");
         setIsCreateModalOpen(false);
         setFormData({ name: "", email: "", password: "", role: "APPRAISER" }); // Limpiar formulario
-        queryClient.invalidateQueries();
+        void queryClient.invalidateQueries();
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al crear el usuario");
       },
     }),
@@ -224,7 +226,7 @@ function UsersAdminPage() {
                       }
                       value={u.role}
                       onChange={(e) =>
-                        handleRoleChange(u.id, e.target.value as any)
+                        handleRoleChange(u.id, e.target.value as UserRoleValue)
                       }
                       className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:cursor-not-allowed disabled:bg-gray-100"
                     >
@@ -320,7 +322,7 @@ function UsersAdminPage() {
                 <select
                   value={formData.role}
                   onChange={(e) =>
-                    setFormData({ ...formData, role: e.target.value as any })
+                    setFormData({ ...formData, role: e.target.value as UserRoleValue })
                   }
                   className="w-full rounded-lg border border-gray-300 px-4 py-2.5 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >

@@ -15,7 +15,7 @@ import {
   Building2,
 } from "lucide-react";
 
-interface PropertyFormData {
+export interface PropertyFormData {
   // Basic Information
   address: string;
   city: string;
@@ -215,7 +215,7 @@ interface PropertyFormData {
 }
 
 interface PropertyFormProps {
-  initialValues?: Partial<PropertyFormData> & { valuationRequest?: any };
+  initialValues?: Partial<PropertyFormData> & { valuationRequest?: unknown };
   onSubmit: (data: PropertyFormData) => void;
   onCancel: () => void;
   isSubmitting?: boolean;
@@ -233,9 +233,9 @@ export function PropertyForm({
 }: PropertyFormProps) {
   const vReq = initialValues?.valuationRequest || {};
 
-  const sanitizeData = (source: any) => {
-    const sanitized: any = {};
-    if (!source) return sanitized;
+  const sanitizeData = (source: unknown): Record<string, unknown> => {
+    const sanitized: Record<string, unknown> = {};
+    if (!source || typeof source !== "object") return sanitized;
 
     Object.entries(source).forEach(([key, value]) => {
       if (value === null) return;
@@ -300,7 +300,7 @@ export function PropertyForm({
         hasMaintenanceLogs: cleanBase.hasMaintenanceLogs === true,
 
         amenities: Array.isArray(cleanBase.amenities)
-          ? cleanBase.amenities
+          ? (cleanBase.amenities as unknown[])
           : [],
       }
     : undefined;
@@ -334,10 +334,11 @@ export function PropertyForm({
   const propertyType = watch("type");
 
   const cleanFormData = (data: PropertyFormData): PropertyFormData => {
-    const cleaned: any = { ...data };
+    const cleaned: Record<string, unknown> = { ...data };
 
     Object.keys(cleaned).forEach((key) => {
-      if (typeof cleaned[key] === "string" && cleaned[key].trim() === "") {
+      const value = cleaned[key];
+      if (typeof value === "string" && value.trim() === "") {
         delete cleaned[key];
       }
     });
@@ -368,12 +369,13 @@ export function PropertyForm({
     ];
 
     numberFields.forEach((field) => {
-      if (typeof cleaned[field] === "number" && isNaN(cleaned[field])) {
+      const value = cleaned[field];
+      if (typeof value === "number" && isNaN(value)) {
         delete cleaned[field];
       }
     });
 
-    return cleaned as PropertyFormData;
+    return cleaned as unknown as PropertyFormData;
   };
 
   const handleFormSubmit = (data: PropertyFormData) => {
@@ -400,7 +402,10 @@ export function PropertyForm({
   ];
 
   return (
-    <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-6">
+    <form
+      onSubmit={(e) => void handleSubmit(handleFormSubmit)(e)}
+      className="space-y-6"
+    >
       <Tab.Group>
         <Tab.List className="flex space-x-2 rounded-xl bg-blue-50 p-1">
           {tabs.map((tab) => (

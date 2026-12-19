@@ -27,7 +27,7 @@ function DashboardPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate]);
 
@@ -142,7 +142,7 @@ function DashboardPage() {
                 {quickActions.map((action, index) => (
                   <button
                     key={index}
-                    onClick={() => navigate({ to: action.href })}
+                    onClick={() => void navigate({ to: action.href })}
                     className={`w-full bg-gradient-to-r ${action.color} text-white p-4 rounded-lg hover:shadow-lg transition-all transform hover:scale-[1.02] active:scale-[0.98] flex items-center justify-between group`}
                   >
                     <div className="flex items-center space-x-3">
@@ -167,7 +167,7 @@ function DashboardPage() {
                   Propiedades Recientes
                 </h2>
                 <button
-                  onClick={() => navigate({ to: "/properties" })}
+                  onClick={() => void navigate({ to: "/properties" })}
                   className="text-sm text-blue-600 hover:text-blue-700 font-semibold"
                 >
                   Ver todas
@@ -190,7 +190,7 @@ function DashboardPage() {
                       key={property.id}
                       className="flex items-center justify-between p-4 border border-gray-200 rounded-lg hover:border-blue-300 hover:bg-blue-50 transition-colors cursor-pointer"
                       onClick={() =>
-                        navigate({ to: `/properties/${property.id}` })
+                        void navigate({ to: `/properties/${property.id}` })
                       }
                     >
                       <div className="flex items-center space-x-4">
@@ -240,7 +240,7 @@ function DashboardPage() {
                     No tienes propiedades registradas aún
                   </p>
                   <button
-                    onClick={() => navigate({ to: "/capture" })}
+                    onClick={() => void navigate({ to: "/capture" })}
                     className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 transition-colors"
                   >
                     Registrar Primera Propiedad

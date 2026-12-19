@@ -79,11 +79,13 @@ export function PhotoGallery({
 
     try {
       // Prepare file data
-      const fileData = files.map((file, index) => ({
-        fileName: file.name,
-        fileType: file.type,
-        category: index === 0 ? "facade" : "interior", // Default categories
-      }));
+      const fileData = files.map(
+        (file, index): { fileName: string; fileType: string; category: "facade" | "interior" } => ({
+          fileName: file.name,
+          fileType: file.type,
+          category: index === 0 ? "facade" : "interior", // Default categories
+        }),
+      );
 
       // Generate batch upload URLs
       const result = await generateBatchUrlsMutation.mutateAsync({
@@ -94,6 +96,7 @@ export function PhotoGallery({
       // Upload files to Supabase S3 and confirm in parallel
       const uploadPromises = result.uploadUrls.map(async (urlData, index) => {
         const file = files[index];
+        if (!file) return { success: false, fileName: urlData.fileName };
         const progressKey = file.name;
 
         try {
@@ -159,9 +162,9 @@ export function PhotoGallery({
       if (failCount > 0) {
         toast.error(`${failCount} foto(s) fallaron al subir`);
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error("Error in batch upload:", error);
-      toast.error(error.message || "Error al subir las fotos");
+      toast.error(error instanceof Error ? error.message : "Error al subir las fotos");
     } finally {
       setUploading(false);
       setUploadProgress({});
@@ -197,8 +200,8 @@ export function PhotoGallery({
         onPhotosChange?.();
 
         toast.success("Foto eliminada");
-      } catch (error: any) {
-        toast.error(error.message || "Error al eliminar la foto");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Error al eliminar la foto");
       }
     }
   };
@@ -225,7 +228,7 @@ export function PhotoGallery({
               type="file"
               multiple
               accept="image/*"
-              onChange={handleFileSelect}
+              onChange={(e) => void handleFileSelect(e)}
               className="hidden"
               disabled={uploading}
             />
@@ -350,7 +353,7 @@ export function PhotoGallery({
               </div>
               {isDraft && (
                 <button
-                  onClick={() => handleDelete(photo.id)}
+                  onClick={() => void handleDelete(photo.id)}
                   disabled={deletePhotoMutation.isPending}
                   className="absolute right-2 top-2 rounded-full bg-red-600 p-1.5 text-white opacity-0 transition-opacity hover:bg-red-700 disabled:opacity-50 group-hover:opacity-100"
                 >

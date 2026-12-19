@@ -31,7 +31,7 @@ function ReportsPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -235,7 +235,7 @@ function ReportsPage() {
                 : "No has generado ningún reporte de valoración aún"}
             </p>
             <button
-              onClick={() => navigate({ to: "/properties" })}
+              onClick={() => void navigate({ to: "/properties" })}
               className="bg-gradient-to-r from-blue-600 to-blue-700 text-white px-8 py-3 rounded-lg font-semibold hover:from-blue-700 hover:to-blue-800 transition-all"
             >
               Ver Propiedades
@@ -305,7 +305,7 @@ function ReportsPage() {
                     </div>
                     <div className="flex items-center space-x-2 ml-4">
                       <button
-                        onClick={() => navigate({ to: `/properties/${report.propertyId}` })}
+                        onClick={() => void navigate({ to: `/properties/${report.propertyId}` })}
                         className="flex items-center space-x-2 px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-semibold hover:bg-blue-100 transition-colors"
                       >
                         <Eye className="w-4 h-4" />

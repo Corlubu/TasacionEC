@@ -122,10 +122,7 @@ export function InspectionChecklist({
 
   // Group by category
   const categories = pathologies.reduce((acc, item) => {
-    if (!acc[item.category]) {
-      acc[item.category] = [];
-    }
-    acc[item.category].push(item);
+    (acc[item.category] ??= []).push(item);
     return acc;
   }, {} as Record<string, PathologyItem[]>);
 
@@ -206,11 +203,11 @@ export function InspectionChecklist({
           Estado General de Conservación
         </h4>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          {["EXCELLENT", "GOOD", "REGULAR", "POOR", "VERY_POOR"].map((state) => (
+          {(["EXCELLENT", "GOOD", "REGULAR", "POOR", "VERY_POOR"] as const).map((state) => (
             <button
               key={state}
               type="button"
-              onClick={() => updateConservationState(state as any)}
+              onClick={() => updateConservationState(state)}
               disabled={readOnly}
               className={`relative px-4 py-3 rounded-lg border-2 font-semibold transition-all ${
                 conservationState === state
@@ -336,15 +333,15 @@ export function InspectionChecklist({
                             Severidad
                           </label>
                           <div className="flex space-x-2">
-                            {["LOW", "MEDIUM", "HIGH", "CRITICAL"].map((severity) => (
+                            {(["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const).map((severity) => (
                               <button
                                 key={severity}
                                 type="button"
-                                onClick={() => updateSeverity(item.id, severity as any)}
+                                onClick={() => updateSeverity(item.id, severity)}
                                 disabled={readOnly}
                                 className={`px-3 py-1 text-xs font-semibold rounded-lg border transition-all ${
                                   item.severity === severity
-                                    ? getSeverityColor(severity as any)
+                                    ? getSeverityColor(severity)
                                     : "bg-white text-gray-600 border-gray-300 hover:border-gray-400"
                                 } ${readOnly ? "cursor-default" : "cursor-pointer"}`}
                               >

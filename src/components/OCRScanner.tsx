@@ -63,7 +63,7 @@ export function OCRScanner({ onDataExtracted, onImageCaptured }: OCRScannerProps
       const imageData = canvas.toDataURL("image/jpeg", 0.9);
       setCapturedImage(imageData);
       stopCamera();
-      processImage(imageData);
+      void processImage(imageData);
       
       if (onImageCaptured) {
         onImageCaptured(imageData);
@@ -79,7 +79,7 @@ export function OCRScanner({ onDataExtracted, onImageCaptured }: OCRScannerProps
     reader.onload = (e) => {
       const imageData = e.target?.result as string;
       setCapturedImage(imageData);
-      processImage(imageData);
+      void processImage(imageData);
       
       if (onImageCaptured) {
         onImageCaptured(imageData);
@@ -184,7 +184,7 @@ export function OCRScanner({ onDataExtracted, onImageCaptured }: OCRScannerProps
           <div className="space-y-3">
             <button
               type="button"
-              onClick={startCamera}
+              onClick={() => void startCamera()}
               className="w-full flex items-center justify-center space-x-2 bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition-colors"
             >
               <Camera className="w-5 h-5" />

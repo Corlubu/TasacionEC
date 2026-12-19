@@ -17,7 +17,7 @@ function PropertiesPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate]);
 
@@ -78,21 +78,21 @@ function PropertiesPage() {
           </div>
           <div className="flex items-center space-x-3">
             <button
-              onClick={() => navigate({ to: "/properties/import" })}
+              onClick={() => void navigate({ to: "/properties/import" })}
               className="flex items-center space-x-2 bg-white border-2 border-green-600 text-green-600 px-5 py-3 rounded-lg font-semibold hover:bg-green-50 transition-all"
             >
               <Upload className="w-5 h-5" />
               <span>Importar</span>
             </button>
             <button
-              onClick={() => navigate({ to: "/geospatial" })}
+              onClick={() => void navigate({ to: "/geospatial" })}
               className="flex items-center space-x-2 bg-white border-2 border-blue-600 text-blue-600 px-5 py-3 rounded-lg font-semibold hover:bg-blue-50 transition-all"
             >
               <Map className="w-5 h-5" />
               <span>Búsqueda Geoespacial</span>
             </button>
             <button
-              onClick={() => navigate({ to: "/capture" })}
+              onClick={() => void navigate({ to: "/capture" })}
               className="bg-gradient-to-r from-blue-600 to-blue-700 text-white px-6 py-3 rounded-lg font-semibold hover:from-blue-700 hover:to-blue-800 transition-all transform hover:scale-105"
             >
               Nueva Propiedad
@@ -124,7 +124,7 @@ function PropertiesPage() {
               Comienza registrando tu primera propiedad
             </p>
             <button
-              onClick={() => navigate({ to: "/capture" })}
+              onClick={() => void navigate({ to: "/capture" })}
               className="bg-gradient-to-r from-blue-600 to-blue-700 text-white px-8 py-3 rounded-lg font-semibold hover:from-blue-700 hover:to-blue-800 transition-all"
             >
               Registrar Propiedad
@@ -135,7 +135,7 @@ function PropertiesPage() {
             {properties.map((property) => (
               <div
                 key={property.id}
-                onClick={() => navigate({ to: `/properties/${property.id}` })}
+                onClick={() => void navigate({ to: `/properties/${property.id}` })}
                 className="bg-white rounded-xl border border-gray-200 overflow-hidden hover:shadow-lg transition-shadow cursor-pointer group"
               >
                 {/* Property Image Placeholder */}

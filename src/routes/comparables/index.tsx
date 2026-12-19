@@ -57,7 +57,7 @@ function ComparablesPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -111,7 +111,7 @@ function ComparablesPage() {
         setValue("latitude", lat.toString());
         setValue("longitude", lng.toString());
         setSearchLocation({ lat, lng });
-        navigate({
+        void navigate({
           to: "/comparables",
           search: { lat, lng, radius: searchParams.radius || 5 },
         });
@@ -141,7 +141,7 @@ function ComparablesPage() {
     }
 
     setSearchLocation({ lat, lng });
-    navigate({
+    void navigate({
       to: "/comparables",
       search: { lat, lng, radius: data.radiusKm },
     });
@@ -185,7 +185,7 @@ function ComparablesPage() {
 
         {/* Search Form */}
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-6">
             {/* Info Banner */}
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex items-start space-x-3">
               <BarChart3 className="w-5 h-5 text-blue-600 mt-0.5 flex-shrink-0" />
@@ -474,7 +474,7 @@ function ComparablesPage() {
                           </div>
                         </div>
                         <button
-                          onClick={() => navigate({ to: `/properties/${property.id}` })}
+                          onClick={() => void navigate({ to: `/properties/${property.id}` })}
                           className="flex items-center space-x-2 px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-semibold hover:bg-blue-100 transition-colors"
                         >
                           <span>Ver Detalles</span>

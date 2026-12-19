@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { MapPin, Loader2, Navigation, Satellite, Map } from "lucide-react";
+import type * as L from "leaflet";
 
 interface PropertyMapPickerLeafletProps {
   initialLat?: number;
@@ -22,8 +23,8 @@ export function PropertyMapPickerLeaflet({
   initialLng = -78.4678,
   onLocationChange,
 }: PropertyMapPickerLeafletProps) {
-  const mapRef = useRef<any>(null);
-  const markerRef = useRef<any>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markerRef = useRef<L.Marker | null>(null);
   const [lat, setLat] = useState(initialLat);
   const [lng, setLng] = useState(initialLng);
   const [loading, setLoading] = useState(true);
@@ -31,21 +32,17 @@ export function PropertyMapPickerLeaflet({
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Dynamically import Leaflet to avoid SSR issues
-    let leaflet: any;
-    let map: any;
-    let marker: any;
-    let streetLayer: any;
-    let satelliteLayer: any;
+    // Leaflet se importa dinámicamente para evitar problemas con SSR.
+    let map: L.Map | undefined;
 
     const initMap = async () => {
       try {
-        // Import Leaflet dynamically
-        leaflet = await import("leaflet");
+        const leaflet = await import("leaflet");
         await import("leaflet/dist/leaflet.css");
 
         // Fix Leaflet default marker icon issue
-        delete (leaflet.Icon.Default.prototype as any)._getIconUrl;
+        delete (leaflet.Icon.Default.prototype as { _getIconUrl?: unknown })
+          ._getIconUrl;
         leaflet.Icon.Default.mergeOptions({
           iconRetinaUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png",
           iconUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png",
@@ -54,38 +51,25 @@ export function PropertyMapPickerLeaflet({
 
         if (!containerRef.current) return;
 
-        // Initialize map
-        map = leaflet.map(containerRef.current, {
+        const newMap = leaflet.map(containerRef.current, {
           center: [lat, lng],
           zoom: 17,
           zoomControl: true,
         });
-
-        // Street map layer (OpenStreetMap)
-        streetLayer = leaflet.tileLayer(
-          "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-          {
-            attribution: '© OpenStreetMap contributors',
-            maxZoom: 19,
-          }
-        );
+        map = newMap;
 
         // Satellite layer (Esri World Imagery)
-        satelliteLayer = leaflet.tileLayer(
-          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-          {
-            attribution: '© Esri',
-            maxZoom: 19,
-          }
-        );
-
-        // Add initial layer
-        satelliteLayer.addTo(map);
+        leaflet
+          .tileLayer(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            { attribution: "© Esri", maxZoom: 19 },
+          )
+          .addTo(newMap);
 
         // Create draggable marker
-        marker = leaflet.marker([lat, lng], {
-          draggable: true,
-        }).addTo(map);
+        const marker = leaflet
+          .marker([lat, lng], { draggable: true })
+          .addTo(newMap);
 
         // Update position on drag
         marker.on("dragend", () => {
@@ -96,7 +80,7 @@ export function PropertyMapPickerLeaflet({
         });
 
         // Update position on map click
-        map.on("click", (e: any) => {
+        newMap.on("click", (e: L.LeafletMouseEvent) => {
           const { lat: newLat, lng: newLng } = e.latlng;
           marker.setLatLng([newLat, newLng]);
           setLat(newLat);
@@ -104,7 +88,7 @@ export function PropertyMapPickerLeaflet({
           onLocationChange(newLat, newLng);
         });
 
-        mapRef.current = map;
+        mapRef.current = newMap;
         markerRef.current = marker;
         setLoading(false);
       } catch (error) {
@@ -113,13 +97,11 @@ export function PropertyMapPickerLeaflet({
       }
     };
 
-    initMap();
+    void initMap();
 
     // Cleanup
     return () => {
-      if (map) {
-        map.remove();
-      }
+      map?.remove();
     };
   }, []);
 
@@ -154,22 +136,25 @@ export function PropertyMapPickerLeaflet({
         }
       );
 
+      const map = mapRef.current;
+      if (!map) return;
+
       // Remove all layers
-      mapRef.current.eachLayer((layer: any) => {
+      map.eachLayer((layer) => {
         if (layer instanceof leaflet.TileLayer) {
-          mapRef.current.removeLayer(layer);
+          map.removeLayer(layer);
         }
       });
 
       // Add selected layer
       if (mapLayer === "satellite") {
-        satelliteLayer.addTo(mapRef.current);
+        satelliteLayer.addTo(map);
       } else {
-        streetLayer.addTo(mapRef.current);
+        streetLayer.addTo(map);
       }
     };
 
-    loadLeaflet();
+    void loadLeaflet();
   }, [mapLayer]);
 
   const handleGetCurrentLocation = () => {
