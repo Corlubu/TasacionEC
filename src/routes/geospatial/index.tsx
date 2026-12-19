@@ -38,7 +38,7 @@ interface SearchForm {
 
 function GeospatialPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
   const searchParams = Route.useSearch();
 
@@ -81,7 +81,7 @@ function GeospatialPage() {
         offset: 0,
       },
       {
-        enabled: !!searchLocation && !!token,
+        enabled: !!searchLocation && !!user,
       }
     )
   );

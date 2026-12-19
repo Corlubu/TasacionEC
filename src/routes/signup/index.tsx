@@ -32,7 +32,7 @@ function SignupPage() {
   const signupMutation = useMutation(
     trpc.signup.mutationOptions({
       onSuccess: (result) => {
-        setAuth(result.token, result.user);
+        setAuth(result.user);
         toast.success("¡Cuenta creada exitosamente!");
         navigate({ to: "/dashboard" });
       },

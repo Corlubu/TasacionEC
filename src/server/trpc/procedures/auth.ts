@@ -13,7 +13,7 @@ export const signup = baseProcedure
       name: z.string().min(1),
     })
   )
-  .mutation(async ({ input }) => {
+  .mutation(async ({ input, ctx }) => {
     // Check if user already exists
     const existing = await db.user.findUnique({
       where: { email: input.email },
@@ -39,11 +39,11 @@ export const signup = baseProcedure
       },
     });
 
-    // Generate JWT
-    const token = signToken(user.id);
+    // La sesión viaja en una cookie httpOnly; el token no se devuelve al
+    // JavaScript de la página.
+    ctx.setSession(signToken(user.id));
 
     return {
-      token,
       user: {
         id: user.id,
         email: user.email,
@@ -60,7 +60,7 @@ export const login = baseProcedure
       password: z.string(),
     })
   )
-  .mutation(async ({ input }) => {
+  .mutation(async ({ input, ctx }) => {
     // Find user
     const user = await db.user.findUnique({
       where: { email: input.email },
@@ -83,11 +83,11 @@ export const login = baseProcedure
       });
     }
 
-    // Generate JWT
-    const token = signToken(user.id);
+    // La sesión viaja en una cookie httpOnly; el token no se devuelve al
+    // JavaScript de la página.
+    ctx.setSession(signToken(user.id));
 
     return {
-      token,
       user: {
         id: user.id,
         email: user.email,
@@ -98,3 +98,67 @@ export const login = baseProcedure
   });
 
 export const getCurrentUser = protectedProcedure.query(({ ctx }) => ctx.user);
+
+/** Datos profesionales que se imprimen en el bloque de firma del informe. */
+export const getMyProfile = protectedProcedure.query(({ ctx }) =>
+  db.user.findUniqueOrThrow({
+    where: { id: ctx.user.id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      professionalTitle: true,
+      professionalRegistry: true,
+      identification: true,
+    },
+  }),
+);
+
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((v) => (v === "" ? null : v))
+    .nullable();
+
+export const updateMyProfile = protectedProcedure
+  .input(
+    z.object({
+      name: z.string().trim().min(1).max(120),
+      professionalTitle: optionalText(40),
+      professionalRegistry: optionalText(60),
+      identification: optionalText(20),
+    }),
+  )
+  .mutation(async ({ input, ctx }) => {
+    const user = await db.user.update({
+      where: { id: ctx.user.id },
+      data: input,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        professionalTitle: true,
+        professionalRegistry: true,
+        identification: true,
+      },
+    });
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: "PROFILE_UPDATED",
+        entity: "User",
+        entityId: ctx.user.id,
+        changes: JSON.stringify(input),
+      },
+    });
+    return user;
+  });
+
+export const logout = baseProcedure.mutation(({ ctx }) => {
+  ctx.clearSession();
+  return { success: true };
+});

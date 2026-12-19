@@ -1,5 +1,7 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useAuthStore } from "~/stores/auth-store";
+import { useMutation } from "@tanstack/react-query";
+import { useTRPC } from "~/trpc/react";
 import {
   Building2,
   LayoutDashboard,
@@ -16,6 +18,8 @@ import {
   Users,
   Inbox, // 👈 Nuevo ícono para la bandeja
   SlidersHorizontal,
+  FileStack,
+  UserCog,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -27,21 +31,24 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
   const location = useLocation();
   const { user, clearAuth } = useAuthStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const trpc = useTRPC();
+  const logoutMutation = useMutation(trpc.logout.mutationOptions());
 
   // 1. Navegación base (para todos)
   const baseNavigation = [
     { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
     { name: "Propiedades", href: "/properties", icon: Home },
     { name: "Nueva Captura", href: "/capture", icon: Camera },
-    { name: "Importar Propiedades", href: "/properties/import/", icon: Upload },
+    { name: "Importar Propiedades", href: "/properties/import", icon: Upload },
     { name: "Reportes", href: "/reports", icon: FileText },
     { name: "Análisis Geoespacial", href: "/geospatial", icon: Map },
     { name: "Costos", href: "/costs", icon: DollarSign },
     { name: "Comparables", href: "/comparables", icon: BarChart3 },
+    { name: "Mi perfil", href: "/profile", icon: UserCog },
   ];
 
   // 2. Construcción dinámica del menú según el rol
-  let navigation = [...baseNavigation];
+  const navigation = [...baseNavigation];
 
   // Si es Supervisor o Admin, ven la bandeja de revisión
   if (user?.role === "SUPERVISOR" || user?.role === "ADMIN") {
@@ -64,9 +71,16 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
       href: "/admin/parameters",
       icon: SlidersHorizontal,
     });
+    navigation.push({
+      name: "Plantillas de Informe",
+      href: "/admin/templates",
+      icon: FileStack,
+    });
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    // El servidor borra la cookie httpOnly (JavaScript no puede hacerlo).
+    await logoutMutation.mutateAsync().catch(() => undefined);
     clearAuth();
     window.location.href = "/login";
   };
@@ -141,7 +155,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             </div>
           </div>
           <button
-            onClick={handleLogout}
+            onClick={() => void handleLogout()}
             className="flex w-full items-center space-x-2 rounded-lg px-4 py-2 text-sm text-red-600 transition-colors hover:bg-red-50"
           >
             <LogOut className="h-4 w-4" />

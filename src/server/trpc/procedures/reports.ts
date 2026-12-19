@@ -14,6 +14,64 @@ import {
   valuationInputSchema,
 } from "~/server/valuation/resolve";
 import crypto from "crypto";
+import { env } from "~/server/env";
+import {
+  generateVerificationCode,
+  sha256Hex,
+  verifyUrl,
+  checkSignedPdf,
+} from "~/server/valuation/seal";
+import { snapshotFromTemplate } from "~/server/valuation/templates";
+import {
+  deleteObject,
+  getObjectBuffer,
+  putObject,
+  signedUploadUrl,
+  withSignedPhotoUrls,
+} from "~/server/storage";
+import { loadReportForPdf, renderReportPdf } from "./pdf";
+
+const generateReportInputSchema = valuationInputSchema.extend({
+  // null/ausente = plantilla predeterminada para el propósito del avalúo
+  templateId: z.number().int().nullable().optional(),
+  // Obligatorio cuando ya existe un informe aprobado de esta propiedad
+  revisionReason: z.string().trim().max(5000).optional(),
+});
+
+/** Plantilla a usar: la elegida, la predeterminada del propósito o la general. */
+async function pickTemplate(
+  templateId: number | null | undefined,
+  purpose: string | null | undefined,
+) {
+  if (templateId) {
+    const t = await db.reportTemplate.findUnique({ where: { id: templateId } });
+    if (!t || !t.active) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "La plantilla seleccionada no existe o fue desactivada.",
+      });
+    }
+    return t;
+  }
+  const defaults = await db.reportTemplate.findMany({
+    where: { active: true, isDefault: true },
+    orderBy: { updatedAt: "desc" },
+  });
+  return (
+    defaults.find((t) => t.purpose && t.purpose === purpose) ??
+    defaults.find((t) => !t.purpose) ??
+    null
+  );
+}
+
+/** Último informe aprobado y vigente de la propiedad (base de una revisión). */
+function currentApprovedReport(propertyId: number) {
+  return db.valuationReport.findFirst({
+    where: { propertyId, status: "APPROVED", supersededAt: null },
+    orderBy: { version: "desc" },
+    select: { id: true, version: true },
+  });
+}
 
 // valuationRequest.valuationObject es texto libre; solo se guarda en el informe
 // si corresponde a un valor del enum.
@@ -28,7 +86,7 @@ function toValuationObject(
 // ========== TRPC PROCEDURES ==========
 
 export const generateReport = protectedProcedure
-  .input(valuationInputSchema)
+  .input(generateReportInputSchema)
   .mutation(async ({ input, ctx }) => {
     const userId = ctx.user.id;
 
@@ -54,6 +112,23 @@ export const generateReport = protectedProcedure
         message: valuation.errors.join(" "),
       });
     }
+
+    // Versiones: si ya hay un informe aprobado, este es una revisión que lo
+    // reemplazará cuando sea aprobado, y debe explicar por qué se corrige.
+    const previous = await currentApprovedReport(property.id);
+    const revisionReason = input.revisionReason?.trim() || null;
+    if (previous && (!revisionReason || revisionReason.length < 20)) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Ya existe un informe aprobado (N.º ${previous.id}, versión ${previous.version}). Indica el motivo de la revisión (mínimo 20 caracteres).`,
+      });
+    }
+    const template = await pickTemplate(
+      input.templateId,
+      property.valuationRequest?.purpose,
+    );
+    const templateSnapshot = snapshotFromTemplate(template);
+
     const finalValue = valuation.finalValue!;
     const realizationValue = valuation.realizationValue!;
     const marketValue = valuation.market.value;
@@ -70,6 +145,11 @@ export const generateReport = protectedProcedure
         propertyId: input.propertyId,
         userId,
         status: "GENERATING",
+        version: previous ? previous.version + 1 : 1,
+        previousVersionId: previous?.id ?? null,
+        revisionReason: previous ? revisionReason : null,
+        templateId: template?.id ?? null,
+        templateSnapshot: templateSnapshot as unknown as Prisma.InputJsonValue,
       },
     });
 
@@ -450,6 +530,9 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
             weights: input.weights,
             depreciationMethod: input.depreciationMethod,
             comparablesUsed: valuation.market.count,
+            version: report.version,
+            previousVersionId: report.previousVersionId,
+            templateId: report.templateId,
           }),
         },
       });
@@ -521,6 +604,8 @@ export const getReport = protectedProcedure
       throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
     }
 
+    report.property.photos = await withSignedPhotoUrls(report.property.photos);
+
     return report;
   });
 
@@ -543,10 +628,10 @@ export const getReports = protectedProcedure
   .query(async ({ input, ctx }) => {
     const userId = ctx.user.id;
 
-    const where: any = { userId };
-    if (input.status) {
-      where.status = input.status;
-    }
+    const where: Prisma.ValuationReportWhereInput = {
+      userId,
+      ...(input.status ? { status: input.status } : {}),
+    };
 
     const [reports, total] = await Promise.all([
       db.valuationReport.findMany({
@@ -601,14 +686,37 @@ export const updateReportStatus = protectedProcedure
       throw new TRPCError({ code: check.code, message: check.message });
     }
 
+    if (input.status === "APPROVED") {
+      return approveAndSeal(report.id, ctx.user.id);
+    }
+    if (input.status === "PENDING_APPROVAL") {
+      // Una revisión preparada sobre una versión que ya fue reemplazada quedó
+      // desactualizada: hay que generarla de nuevo sobre la vigente.
+      const full = await db.valuationReport.findUniqueOrThrow({
+        where: { id: report.id },
+        select: { version: true },
+      });
+      const newer = await db.valuationReport.findFirst({
+        where: {
+          propertyId: report.propertyId,
+          status: "APPROVED",
+          supersededAt: null,
+          version: { gte: full.version },
+          id: { not: report.id },
+        },
+        select: { id: true, version: true },
+      });
+      if (newer) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Este informe quedó desactualizado: ya se aprobó el informe N.º ${newer.id} (versión ${newer.version}). Genera una nueva versión a partir de él.`,
+        });
+      }
+    }
+
     const now = new Date();
     const data: Prisma.ValuationReportUpdateInput = { status: input.status };
-    if (input.status === "APPROVED") {
-      data.approvedAt = now;
-      data.approvedBy = ctx.user.id;
-      data.rejectedAt = null;
-      data.rejectionReason = null;
-    } else if (input.status === "REJECTED") {
+    if (input.status === "REJECTED") {
       data.rejectedAt = now;
       data.rejectionReason = input.rejectionReason!.trim();
     } else if (input.status === "PENDING_APPROVAL") {
@@ -645,6 +753,271 @@ export const updateReportStatus = protectedProcedure
 
     return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
   });
+/**
+ * Aprobación con sello: genera el PDF definitivo (con código de verificación y
+ * QR), lo guarda y registra su SHA-256. Si es una revisión, la versión
+ * anterior queda marcada como reemplazada. Todo o nada: si otro revisor actuó
+ * a la vez, se descarta el PDF generado.
+ */
+async function approveAndSeal(reportId: number, approverId: number) {
+  const report = await loadReportForPdf(reportId);
+  if (!report) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+  }
+  const approver = await db.user.findUniqueOrThrow({
+    where: { id: approverId },
+    select: { name: true, professionalTitle: true, professionalRegistry: true },
+  });
+
+  // Otra revisión de la misma propiedad pudo aprobarse mientras tanto.
+  const newer = await db.valuationReport.findFirst({
+    where: {
+      propertyId: report.propertyId,
+      status: "APPROVED",
+      supersededAt: null,
+      version: { gte: report.version },
+      id: { not: report.id },
+    },
+    select: { id: true, version: true },
+  });
+  if (newer) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: `Ya se aprobó el informe N.º ${newer.id} (versión ${newer.version}) para esta propiedad. Genera una nueva revisión a partir de él.`,
+    });
+  }
+
+  const approvedAt = new Date();
+  const verificationCode = generateVerificationCode();
+  const approverName = [approver.professionalTitle, approver.name]
+    .filter(Boolean)
+    .join(" ")
+    .concat(approver.professionalRegistry ? ` (Reg. ${approver.professionalRegistry})` : "");
+
+  let pdf: Buffer;
+  try {
+    pdf = await renderReportPdf(
+      { ...report, status: "APPROVED" },
+      {
+        verificationCode,
+        verifyUrl: verifyUrl(env.BASE_URL, verificationCode),
+        approverName,
+        approvedAt,
+      },
+    );
+  } catch (error) {
+    console.error("Error generando el PDF sellado:", error);
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "No se pudo generar el PDF definitivo; el informe sigue pendiente.",
+    });
+  }
+  const sealedPdfHash = sha256Hex(pdf);
+  const sealedPdfKey = `reports/report-${report.id}-v${report.version}-sealed-${verificationCode}.pdf`;
+  await putObject(sealedPdfKey, pdf, "application/pdf");
+
+  try {
+    await db.$transaction(async (tx) => {
+      const result = await tx.valuationReport.updateMany({
+        where: { id: report.id, status: "PENDING_APPROVAL" },
+        data: {
+          status: "APPROVED",
+          approvedAt,
+          approvedBy: approverId,
+          rejectedAt: null,
+          rejectionReason: null,
+          verificationCode,
+          sealedPdfKey,
+          sealedPdfHash,
+        },
+      });
+      if (result.count === 0) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "El informe cambió de estado mientras tanto. Recarga la página.",
+        });
+      }
+      if (report.previousVersionId) {
+        await tx.valuationReport.updateMany({
+          where: { id: report.previousVersionId, supersededAt: null },
+          data: { supersededAt: approvedAt },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: approverId,
+          action: "REPORT_APPROVED",
+          entity: "ValuationReport",
+          entityId: report.id,
+          reportId: report.id,
+          propertyId: report.propertyId,
+          changes: JSON.stringify({ from: "PENDING_APPROVAL", to: "APPROVED" }),
+          metadata: JSON.stringify({
+            verificationCode,
+            sealedPdfHash,
+            version: report.version,
+            supersedes: report.previousVersionId,
+          }),
+        },
+      });
+    });
+  } catch (error) {
+    await deleteObject(sealedPdfKey).catch(() => undefined);
+    throw error;
+  }
+
+  return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+}
+
+/** URL para subir el PDF sellado ya firmado electrónicamente (FirmaEC u otra). */
+export const requestSignedPdfUpload = protectedProcedure
+  .input(z.object({ reportId: z.number() }))
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: { id: true, userId: true, status: true, sealedPdfKey: true },
+    });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Solo el perito autor puede subir el informe firmado.",
+      });
+    }
+    if (report.status !== "APPROVED" || !report.sealedPdfKey) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Solo se firma un informe aprobado (descarga primero el PDF sellado).",
+      });
+    }
+    const objectKey = `reports/report-${report.id}-signed-${Date.now()}.pdf`;
+    return {
+      objectKey,
+      uploadUrl: await signedUploadUrl(objectKey, "application/pdf"),
+    };
+  });
+
+const MAX_SIGNED_PDF_BYTES = 40 * 1024 * 1024;
+
+export const confirmSignedPdf = protectedProcedure
+  .input(z.object({ reportId: z.number(), objectKey: z.string() }))
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: {
+        id: true,
+        userId: true,
+        status: true,
+        propertyId: true,
+        sealedPdfKey: true,
+        sealedPdfHash: true,
+      },
+    });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Solo el perito autor puede subir el informe firmado.",
+      });
+    }
+    if (report.status !== "APPROVED" || !report.sealedPdfKey) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "El informe no está aprobado." });
+    }
+    if (
+      !input.objectKey.startsWith(`reports/report-${report.id}-signed-`) ||
+      !input.objectKey.endsWith(".pdf") ||
+      input.objectKey.includes("..")
+    ) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Clave de archivo inválida" });
+    }
+
+    const reject = async (message: string) => {
+      await deleteObject(input.objectKey).catch(() => undefined);
+      throw new TRPCError({ code: "BAD_REQUEST", message });
+    };
+
+    let signed: Buffer;
+    try {
+      signed = await getObjectBuffer(input.objectKey);
+    } catch {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "No se encontró el archivo subido.",
+      });
+    }
+    if (signed.length > MAX_SIGNED_PDF_BYTES) {
+      return reject("El archivo supera el tamaño máximo (40 MB).");
+    }
+    const sealed = await getObjectBuffer(report.sealedPdfKey);
+    if (sha256Hex(sealed) !== report.sealedPdfHash) {
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "El documento sellado almacenado no coincide con su hash registrado.",
+      });
+    }
+    const check = checkSignedPdf(sealed, signed);
+    if (!check.ok) return reject(check.reason);
+
+    const signedPdfHash = sha256Hex(signed);
+    const signedAt = new Date();
+    await db.valuationReport.update({
+      where: { id: report.id },
+      data: {
+        signedPdfKey: input.objectKey,
+        signedPdfHash,
+        signedAt,
+        signedById: ctx.user.id,
+      },
+    });
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: "REPORT_SIGNED_PDF_UPLOADED",
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        metadata: JSON.stringify({ signedPdfHash, bytes: signed.length }),
+      },
+    });
+    return { signedPdfHash, signedAt };
+  });
+
+/** Historial de versiones de los informes de una propiedad. */
+export const getReportVersions = protectedProcedure
+  .input(z.object({ propertyId: z.number() }))
+  .query(async ({ input, ctx }) => {
+    const property = await db.property.findUnique({
+      where: { id: input.propertyId },
+      select: { userId: true },
+    });
+    if (!property || (property.userId !== ctx.user.id && !isReviewer(ctx.user))) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
+    }
+    return db.valuationReport.findMany({
+      where: { propertyId: input.propertyId },
+      orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        version: true,
+        status: true,
+        finalValue: true,
+        createdAt: true,
+        approvedAt: true,
+        supersededAt: true,
+        revisionReason: true,
+        verificationCode: true,
+        signedAt: true,
+        previousVersionId: true,
+        template: { select: { name: true } },
+      },
+    });
+  });
+
 // 4. Bandeja de entrada para Supervisores y Administradores
 export const getPendingReviews = roleProcedure("ADMIN", "SUPERVISOR")
   .query(async ({ ctx }) => {

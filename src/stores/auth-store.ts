@@ -9,10 +9,12 @@ interface User {
   role: string;
 }
 
+// El token de sesión NO se guarda aquí: vive en una cookie httpOnly que
+// JavaScript no puede leer. Este store solo conserva los datos del usuario
+// para pintar la interfaz; el servidor sigue validando cada petición.
 interface AuthStore {
-  token: string | null;
   user: User | null;
-  setAuth: (token: string, user: User) => void;
+  setAuth: (user: User) => void;
   clearAuth: () => void;
   isAuthenticated: () => boolean;
 }
@@ -20,24 +22,30 @@ interface AuthStore {
 export const useAuthStore = create<AuthStore>()(
   persist(
     (set, get) => ({
-      token: null,
       user: null,
       // Al cambiar de sesión se vacía la caché de consultas: las claves ya no
       // incluyen el token, así que de otro modo un usuario podría ver por un
       // instante datos en caché del anterior.
-      setAuth: (token: string, user: User) => {
+      setAuth: (user: User) => {
         getQueryClient().clear();
-        set({ token, user });
+        set({ user });
       },
       clearAuth: () => {
         getQueryClient().clear();
-        set({ token: null, user: null });
+        set({ user: null });
       },
-      isAuthenticated: () => get().token !== null,
+      isAuthenticated: () => get().user !== null,
     }),
     {
-      name: "tasacionec-auth",
+      // Nombre nuevo: descarta el almacenamiento anterior, que incluía el token.
+      name: "tasacionec-user",
       storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({ user: state.user }),
     }
   )
 );
+
+// Limpia el almacenamiento de versiones anteriores, que guardaba el token.
+if (typeof window !== "undefined") {
+  window.localStorage.removeItem("tasacionec-auth");
+}

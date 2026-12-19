@@ -1,5 +1,7 @@
 import { createCallerFactory, createTRPCRouter } from "~/server/trpc/main";
 import * as auth from "./procedures/auth";
+import * as reportTemplates from "./procedures/reportTemplates";
+import * as verification from "./procedures/verification";
 import * as properties from "./procedures/properties";
 import * as photos from "./procedures/photos";
 import * as reports from "./procedures/reports";
@@ -16,6 +18,17 @@ export const appRouter = createTRPCRouter({
   signup: auth.signup,
   login: auth.login,
   getCurrentUser: auth.getCurrentUser,
+  logout: auth.logout,
+  getMyProfile: auth.getMyProfile,
+  updateMyProfile: auth.updateMyProfile,
+
+  // Plantillas de informe
+  listReportTemplates: reportTemplates.listReportTemplates,
+  createReportTemplate: reportTemplates.createReportTemplate,
+  updateReportTemplate: reportTemplates.updateReportTemplate,
+
+  // Verificación pública de informes aprobados
+  verifyReport: verification.verifyReport,
 
   // Properties
   createProperty: properties.createProperty,
@@ -69,9 +82,13 @@ export const appRouter = createTRPCRouter({
   getReports: reports.getReports,
   updateReportStatus: reports.updateReportStatus,
   getPendingReviews: reports.getPendingReviews,
+  requestSignedPdfUpload: reports.requestSignedPdfUpload,
+  confirmSignedPdf: reports.confirmSignedPdf,
+  getReportVersions: reports.getReportVersions,
 
   // PDF Generation
   generatePDF: pdf.generatePDF,
+  getReportDocumentUrl: pdf.getReportDocumentUrl,
 
   // Users (Panel de Administración)
   getUsers: users.getUsers,

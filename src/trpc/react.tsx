@@ -3,6 +3,7 @@ import {
   loggerLink,
   splitLink,
   httpBatchStreamLink,
+  httpLink,
   httpSubscriptionLink,
   createTRPCClient,
 } from "@trpc/client";
@@ -12,14 +13,14 @@ import SuperJSON from "superjson";
 
 import { AppRouter } from "~/server/trpc/root";
 import { getQueryClient } from "./query-client";
-import { useAuthStore } from "~/stores/auth-store";
 
-// El token viaja en la cabecera Authorization, nunca en el input (que en las
-// consultas GET terminaría en la URL, el historial y los logs del servidor).
-function authHeaders(): Record<string, string> {
-  const token = useAuthStore.getState().token;
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
+// La sesión viaja en una cookie httpOnly (mismo origen), que el navegador
+// envía solo; el token nunca pasa por JavaScript ni por la URL.
+//
+// Las operaciones que fijan o borran la cookie no pueden ir por el enlace en
+// streaming: allí las cabeceras de la respuesta se envían antes de ejecutar el
+// procedimiento y el Set-Cookie se perdería.
+const SESSION_OPERATIONS = new Set(["login", "signup", "logout"]);
 
 // Now, with the newer @trpc/tanstack-react-query package, we no longer need createTRPCReact.
 // We use createTRPCContext instead.
@@ -45,10 +46,16 @@ export function TRPCReactProvider(props: { children: React.ReactNode }) {
         }),
         splitLink({
           condition: (op) => op.type === "subscription",
-          false: httpBatchStreamLink({
-            transformer: SuperJSON,
-            url: getBaseUrl() + "/trpc",
-            headers: authHeaders,
+          false: splitLink({
+            condition: (op) => SESSION_OPERATIONS.has(op.path),
+            true: httpLink({
+              transformer: SuperJSON,
+              url: getBaseUrl() + "/trpc",
+            }),
+            false: httpBatchStreamLink({
+              transformer: SuperJSON,
+              url: getBaseUrl() + "/trpc",
+            }),
           }),
           true: httpSubscriptionLink({
             transformer: SuperJSON,

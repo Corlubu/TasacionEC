@@ -20,7 +20,7 @@ interface ImportResult {
 
 function ImportPropertiesPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [file, setFile] = useState<File | null>(null);
   const [parsedData, setParsedData] = useState<any[] | null>(null);

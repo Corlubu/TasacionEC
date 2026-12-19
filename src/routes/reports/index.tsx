@@ -25,7 +25,7 @@ export const Route = createFileRoute("/reports/")({
 
 function ReportsPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [statusFilter, setStatusFilter] = useState<"GENERATING" | "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | undefined>(undefined);
 

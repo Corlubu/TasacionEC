@@ -41,7 +41,7 @@ interface SearchForm {
 
 function ComparablesPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
   const searchParams = Route.useSearch();
 
@@ -84,7 +84,7 @@ function ComparablesPage() {
         offset: 0,
       },
       {
-        enabled: !!searchLocation && !!token,
+        enabled: !!searchLocation && !!user,
       }
     )
   );

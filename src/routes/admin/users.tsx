@@ -21,7 +21,7 @@ export const Route = createFileRoute("/admin/users")({
 
 function UsersAdminPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
 
   const queryClient = useQueryClient();

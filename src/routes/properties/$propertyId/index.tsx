@@ -27,6 +27,7 @@ import { PhotoGallery } from "~/components/PhotoGallery";
 import { PropertyForm } from "~/components/PropertyForm";
 import { ComparablesManager } from "~/components/ComparablesManager";
 import { GenerateReportModal } from "~/components/GenerateReportModal";
+import { ReportDocumentPanel } from "~/components/ReportDocumentPanel";
 
 export const Route = createFileRoute("/properties/$propertyId/")({
   component: PropertyDetailPage,
@@ -42,7 +43,6 @@ function PropertyDetailPage() {
   >("details");
   const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showForm, setShowForm] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
 
   // Estados para la ventana de rechazo
   const [showRejectModal, setShowRejectModal] = useState(false);
@@ -88,43 +88,6 @@ function PropertyDetailPage() {
     }),
   );
 
-  const generatePDFMutation = useMutation(
-    trpc.generatePDF.mutationOptions({
-      onSuccess: async (data) => {
-        const toastId = toast.loading("Descargando archivo a su equipo...");
-
-        try {
-          const response = await fetch(data.pdfUrl);
-          const blob = await response.blob();
-          const localUrl = window.URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = localUrl;
-          const propertyName =
-            property?.address?.substring(0, 15).replace(/\s+/g, "_") ||
-            "Propiedad";
-          link.download = `Avaluo_${propertyName}_${new Date().getTime()}.pdf`;
-
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.URL.revokeObjectURL(localUrl);
-
-          toast.success("¡Descarga completada con éxito!", { id: toastId });
-        } catch (error) {
-          window.open(data.pdfUrl, "_blank");
-          toast.success("¡PDF generado! (Se abrió en una pestaña nueva)", {
-            id: toastId,
-          });
-        }
-
-        propertyQuery.refetch();
-      },
-      onError: (error: any) => {
-        toast.error(error.message || "Error al generar el PDF");
-      },
-    }),
-  );
-
   const property = propertyQuery.data;
   const report = property?.valuationReports?.[0];
   // Segregación de funciones: el autor envía a revisión; un supervisor o
@@ -163,46 +126,6 @@ function PropertyDetailPage() {
     }
   };
 
-  const handleDownloadPDF = () => {
-    if (!report) return;
-
-    if (report.pdfUrl) {
-      const triggerDownload = async () => {
-        setIsDownloading(true);
-        const toastId = toast.loading("Descargando archivo a su equipo...");
-        try {
-          const response = await fetch(report.pdfUrl!);
-          const blob = await response.blob();
-          const localUrl = window.URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = localUrl;
-          const propertyName =
-            property?.address?.substring(0, 15).replace(/\s+/g, "_") ||
-            "Propiedad";
-          link.download = `Avaluo_${propertyName}_${new Date().getTime()}.pdf`;
-
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.URL.revokeObjectURL(localUrl);
-          toast.success("¡Descarga completada con éxito!", { id: toastId });
-        } catch (error) {
-          window.open(report.pdfUrl!, "_blank");
-          toast.success("¡PDF descargado! (Se abrió en una pestaña nueva)", {
-            id: toastId,
-          });
-        } finally {
-          setIsDownloading(false);
-        }
-      };
-      triggerDownload();
-      return;
-    }
-
-    toast.loading("Generando PDF profesional...", { duration: 2000 });
-    generatePDFMutation.mutate({ reportId: report.id });
-  };
-
   // FUNCIONES DEL FLUJO DE APROBACIÓN
   const handleSendToReview = () => {
     if (!report) return;
@@ -223,7 +146,7 @@ function PropertyDetailPage() {
     if (!report) return;
     if (
       window.confirm(
-        "¿Aprobar este reporte definitivamente? Quedará sellado y listo para el cliente.",
+        "¿Aprobar este informe? Se emitirá el PDF definitivo con código de verificación y ya no podrá modificarse; las correcciones posteriores requerirán una nueva versión.",
       )
     ) {
       updateReportStatusMutation.mutate({
@@ -357,6 +280,23 @@ function PropertyDetailPage() {
                       <span>Ver Datos</span>
                     </>
                   )}
+                </button>
+              )}
+
+              {report &&
+                isReportAuthor &&
+                ["APPROVED", "REJECTED", "DRAFT"].includes(report.status) &&
+                !showForm && (
+                <button
+                  onClick={handleGenerateReport}
+                  className="flex items-center space-x-2 rounded-lg border-2 border-purple-600 px-6 py-3 font-semibold text-purple-700 transition-all hover:bg-purple-50"
+                >
+                  <Sparkles className="h-5 w-5" />
+                  <span>
+                    {report?.status === "APPROVED"
+                      ? "Nueva revisión del informe"
+                      : "Generar nueva versión"}
+                  </span>
                 </button>
               )}
 
@@ -744,63 +684,12 @@ function PropertyDetailPage() {
               )}
             </div>
 
-            <div className="rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 p-8 text-white shadow-lg">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="mb-2 text-2xl font-bold">
-                    Documento del Reporte
-                  </h2>
-                  <p className="text-blue-100">
-                    Generado el{" "}
-                    {new Date(report.generatedAt!).toLocaleDateString("es-EC")}
-                  </p>
-                </div>
-
-                <div className="flex items-center space-x-4">
-                  {report.pdfUrl && (
-                    <button
-                      onClick={() => window.open(report.pdfUrl, "_blank")}
-                      className="flex items-center space-x-2 rounded-lg bg-white/20 px-6 py-3 font-semibold text-white transition-all hover:bg-white/30"
-                    >
-                      <Eye className="h-5 w-5" />
-                      <span>Ver PDF</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={handleDownloadPDF}
-                    disabled={generatePDFMutation.isPending || isDownloading}
-                    className="flex items-center space-x-2 rounded-lg bg-white px-6 py-3 font-semibold text-blue-600 transition-all hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-70"
-                  >
-                    {generatePDFMutation.isPending || isDownloading ? (
-                      <>
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                        <span>
-                          {isDownloading ? "Descargando..." : "Generando..."}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="h-5 w-5" />
-                        <span>
-                          {report.pdfUrl ? "Descargar PDF" : "Generar PDF"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {report.pdfUrl && (
-                <div className="mt-8 h-[700px] w-full overflow-hidden rounded-xl border border-white/20 bg-white shadow-2xl">
-                  <iframe
-                    src={`${report.pdfUrl}#toolbar=0`}
-                    className="h-full w-full border-0"
-                    title="Visor de Reporte PDF"
-                  />
-                </div>
-              )}
-            </div>
+            <ReportDocumentPanel
+              report={report}
+              propertyId={property.id}
+              isAuthor={isReportAuthor}
+              onChanged={() => void propertyQuery.refetch()}
+            />
           </div>
         ) : null}
       </div>

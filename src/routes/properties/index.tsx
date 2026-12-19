@@ -12,7 +12,7 @@ export const Route = createFileRoute("/properties/")({
 
 function PropertiesPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
 
   useEffect(() => {
@@ -78,7 +78,7 @@ function PropertiesPage() {
           </div>
           <div className="flex items-center space-x-3">
             <button
-              onClick={() => navigate({ to: "/properties/import/" })}
+              onClick={() => navigate({ to: "/properties/import" })}
               className="flex items-center space-x-2 bg-white border-2 border-green-600 text-green-600 px-5 py-3 rounded-lg font-semibold hover:bg-green-50 transition-all"
             >
               <Upload className="w-5 h-5" />

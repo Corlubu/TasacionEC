@@ -2,11 +2,46 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
-import { s3Client, minioBaseUrl } from "~/server/minio";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
-import crypto from "crypto";
+import {
+  internalStorageOrigin,
+  putObject,
+  signedDownloadUrl,
+  withSignedPhotoUrls,
+} from "~/server/storage";
 import { chromium } from "playwright";
-import { escapeDeep, toParagraphs } from "~/server/utils/html";
+import QRCode from "qrcode";
+import { escapeDeep, escapeHtml, toParagraphs } from "~/server/utils/html";
+import { isReviewer } from "../main";
+import {
+  DEFAULT_TEMPLATE,
+  PURPOSE_LABELS,
+  fillPlaceholders,
+  type TemplateSnapshot,
+} from "~/server/valuation/templates";
+
+/** Datos del sello de aprobación que se imprimen en el PDF definitivo. */
+export type PdfSeal = {
+  verificationCode: string;
+  verifyUrl: string;
+  approverName: string;
+  approvedAt: Date;
+};
+
+/** Relaciones que necesita el generador de PDF. */
+export const reportPdfInclude = {
+  property: { include: { photos: true, valuationRequest: true } },
+  user: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      professionalTitle: true,
+      professionalRegistry: true,
+      identification: true,
+    },
+  },
+  previousVersion: { select: { id: true, version: true } },
+} as const;
 
 async function generatePDFFromHTML(html: string): Promise<Buffer> {
   let browser;
@@ -27,7 +62,7 @@ async function generatePDFFromHTML(html: string): Promise<Buffer> {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     const allowedOrigins = new Set([
-      new URL(minioBaseUrl).origin,
+      internalStorageOrigin,
       "https://fonts.googleapis.com",
       "https://fonts.gstatic.com",
     ]);
@@ -79,14 +114,19 @@ async function generatePDFFromHTML(html: string): Promise<Buffer> {
   }
 }
 
-function generateReportHTML(rawReport: any, rawProperty: any): string {
+function generateReportHTML(
+  rawReport: any,
+  rawProperty: any,
+  seal: PdfSeal | null,
+  qrDataUrl: string | null,
+): string {
   // Todos los textos se escapan antes de entrar a la plantilla (dirección,
   // descripciones, textos de la IA, URLs...). Antes se insertaban tal cual y un
   // campo con HTML podía hacer que el navegador del servidor cargara recursos
   // internos o archivos locales dentro del PDF.
   const report = escapeDeep(rawReport);
   const property = escapeDeep(rawProperty);
-  const currentDate = new Date();
+  const currentDate = seal ? seal.approvedAt : new Date();
   const reportTimestamp = currentDate.toISOString();
   const formattedDate = currentDate.toLocaleDateString("es-EC", {
     year: "numeric",
@@ -127,7 +167,9 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
   };
   const translateStatus: Record<string, string> = {
     DRAFT: "Borrador",
-    COMPLETED: "Finalizado",
+    PENDING_APPROVAL: "En revisión",
+    REJECTED: "Rechazado",
+    APPROVED: "Aprobado",
   };
   const translateDepMethod: Record<string, string> = {
     STRAIGHT_LINE: "Línea Recta",
@@ -174,6 +216,45 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       ? `<tr><td>${label}</td><td>${money2(r.valuePerM2)}/m² — ${r.label}. Fuente: ${r.source}</td></tr>`
       : "";
   const calcWarnings: string[] = Array.isArray(snap.warnings) ? snap.warnings : [];
+
+  // Campos de la fase de versiones/plantillas, con tipo explícito (el resto
+  // de la plantilla HTML trabaja sobre datos sin tipar).
+  const meta = report as {
+    version: number;
+    revisionReason: string | null;
+    templateSnapshot: unknown;
+    previousVersion: { id: number; version: number } | null;
+    user?: {
+      name: string;
+      professionalTitle: string | null;
+      professionalRegistry: string | null;
+      identification: string | null;
+    };
+  };
+
+  // Plantilla institucional (copia guardada al generar el informe).
+  const tpl: Omit<TemplateSnapshot, "templateId"> =
+    meta.templateSnapshot && typeof meta.templateSnapshot === "object"
+      ? (meta.templateSnapshot as TemplateSnapshot)
+      : DEFAULT_TEMPLATE;
+  const purposeKey = (rawProperty as { valuationRequest?: { purpose?: string } | null })
+    .valuationRequest?.purpose;
+  const proposito = escapeHtml(
+    (purposeKey && PURPOSE_LABELS[purposeKey]) || "el propósito indicado por el cliente",
+  );
+  const fill = (t: string) =>
+    fillPlaceholders(t, { proposito, institucion: tpl.institution });
+  const author = meta.user;
+  const authorLine = [author?.professionalTitle, author?.name].filter(Boolean).join(" ");
+  const versionLine =
+    meta.version > 1
+      ? `Versión ${meta.version}${meta.previousVersion ? ` — reemplaza al informe N.º ${meta.previousVersion.id} (versión ${meta.previousVersion.version})` : ""}`
+      : "Versión 1";
+  // El sello se arma aparte: el código y la URL se escapan aquí y el QR es una
+  // imagen generada por el servidor (data URL), no un dato de usuario.
+  const sealCode = seal ? escapeHtml(seal.verificationCode) : "";
+  const sealUrl = seal ? escapeHtml(seal.verifyUrl) : "";
+  const sealApprover = seal ? escapeHtml(seal.approverName) : "";
 
   return `
 <!DOCTYPE html>
@@ -370,6 +451,51 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       font-size: 14pt;
     }
 
+    .draft-watermark {
+      position: fixed;
+      top: 45%;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 64pt;
+      font-weight: 800;
+      color: rgba(220, 38, 38, 0.12);
+      transform: rotate(-30deg);
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    .signature-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 30px;
+      margin-top: 30px;
+    }
+
+    .signature-box {
+      border-top: 1px solid #1e293b;
+      padding-top: 8px;
+      font-size: 10pt;
+      margin-top: 50px;
+    }
+
+    .seal-box {
+      display: flex;
+      gap: 20px;
+      align-items: center;
+      border: 2px solid #16a34a;
+      border-radius: 8px;
+      padding: 16px;
+      margin-top: 30px;
+      page-break-inside: avoid;
+      background: #f0fdf4;
+    }
+
+    .seal-box img {
+      width: 110px;
+      height: 110px;
+    }
+
     .footer {
       margin-top: 40px;
       text-align: center;
@@ -537,12 +663,16 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
   </style>
 </head>
 <body>
+  ${seal ? "" : '<div class="draft-watermark">BORRADOR — SIN VALIDEZ</div>'}
   <div class="header">
     <div class="logo">TasaciónEC</div>
     <h1>REPORTE DE VALORACIÓN INMOBILIARIA</h1>
     <div class="subtitle"><strong>Sistema de Avalúo Automatizado</strong></div>
     <div class="subtitle">Conforme a las Normativas de la Superintendencia de Bancos y Seguros (SBS) de Ecuador</div>
-    <div class="subtitle" style="margin-top: 12px; font-size: 11pt; color: #1e40af;"><strong>Fecha de Emisión:</strong> ${formattedDate}</div>
+    <div class="subtitle" style="margin-top: 12px; font-size: 11pt; color: #1e40af;"><strong>${seal ? "Fecha de Emisión" : "Fecha del borrador"}:</strong> ${formattedDate}</div>
+    <div class="subtitle"><strong>Informe N.º ${report.id}</strong> · ${versionLine}${tpl.institution ? ` · ${tpl.institution}` : ""}</div>
+    ${meta.version > 1 && meta.revisionReason ? `<div class="subtitle"><strong>Motivo de la revisión:</strong> ${meta.revisionReason}</div>` : ""}
+    ${seal ? `<div class="subtitle"><strong>Código de verificación:</strong> ${sealCode}</div>` : '<div class="subtitle" style="color:#dc2626;"><strong>Documento de trabajo: no ha sido aprobado.</strong></div>'}
   </div>
 
   <div class="section">
@@ -689,61 +819,31 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
   <div class="section page-break">
     <h2>4. DECLARACIONES Y CONDICIONES LIMITANTES</h2>
 
-    <h3>4.1 Propósito y Uso del Avalúo</h3>
-    <p>Este avalúo ha sido preparado exclusivamente para ${property.valuationRequest?.purpose || "el propósito indicado por el cliente"} y no debe ser utilizado para ningún otro propósito sin el consentimiento expreso del perito valuador.</p>
+    <h3>4.1 Propósito y Alcance</h3>
+    ${toParagraphs(fill(tpl.scopeText))}
 
-    <h3>4.2 Inspección y Verificación</h3>
+    <h3>4.2 Condiciones Específicas de Este Avalúo</h3>
     <div class="limiting-condition">
       La inspección de la propiedad se realizó el ${property.inspectionDate ? new Date(property.inspectionDate).toLocaleDateString("es-EC") : "fecha indicada en el reporte"}.
-    </div>
-    <div class="limiting-condition">
-      El perito no es responsable de condiciones ocultas o defectos estructurales que no sean aparentes durante la inspección visual.
-    </div>
-    <div class="limiting-condition">
-      No se realizaron pruebas destructivas ni análisis de laboratorio de materiales de construcción.
-    </div>
-
-    <h3>4.3 Información Proporcionada</h3>
-    <div class="limiting-condition">
-      Se asume que toda la información proporcionada por el cliente, propietario o fuentes oficiales es correcta y confiable.
     </div>
     <div class="limiting-condition">
       Las medidas y áreas reportadas se basan en ${property.areaOnSite ? "mediciones realizadas en sitio" : "información proporcionada por el propietario o documentos legales"}.
     </div>
     <div class="limiting-condition">
-      Se asume que no existen gravámenes, servidumbres o restricciones no divulgadas que afecten el valor de la propiedad.
-    </div>
-
-    <h3>4.4 Supuestos del Avalúo</h3>
-    <div class="limiting-condition">
-      Se asume que la propiedad cumple con todas las regulaciones de zonificación y códigos de construcción aplicables.
-    </div>
-    <div class="limiting-condition">
-      El valor estimado está basado en las condiciones del mercado a la fecha del avalúo y puede cambiar con el tiempo.
-    </div>
-    <div class="limiting-condition">
-      Los valores de comparables utilizados se obtuvieron de ${report.parametersSnapshot?.marketData?.comparablesCount || 0} propiedades similares en el área.
+      El enfoque de mercado se basó en ${snapComparables.length || report.parametersSnapshot?.marketData?.comparablesCount || 0} comparable(s) homologado(s).
     </div>
     ${calcWarnings.map((w) => `<div class="limiting-condition">CONDICIÓN LIMITANTE: ${w}</div>`).join("")}
     ${!property.areaAccordingToDeed ? '<div class="limiting-condition">No se proporcionó documentación legal de la propiedad, por lo que las áreas reportadas no han sido verificadas contra escrituras.</div>' : ""}
 
-    <h3>4.5 Limitaciones de Responsabilidad</h3>
-    <div class="limiting-condition">
-      Este avalúo refleja la opinión profesional del perito basada en la información disponible y las condiciones observadas.
-    </div>
-    <div class="limiting-condition">
-      El perito no asume responsabilidad por eventos futuros que puedan afectar el valor de la propiedad.
-    </div>
-    <div class="limiting-condition">
-      La exactitud del avalúo depende de la veracidad y completitud de la información proporcionada.
-    </div>
+    <h3>4.3 Supuestos y Condiciones Limitantes Generales</h3>
+    ${tpl.limitingConditions.map((c: string) => `<div class="limiting-condition">${fill(c)}</div>`).join("")}
 
     <div class="warning-box">
       <strong>IMPORTANTE:</strong> Este avalúo ha sido preparado de acuerdo con las normativas de la Superintendencia de Bancos y Seguros (SBS) de Ecuador (Anexo 1, Sección 3) y los estándares internacionales de valoración.
     </div>
 
     <div class="warning-box">
-      <strong>AUTENTICIDAD DEL DOCUMENTO:</strong> Este reporte contiene un hash criptográfico SHA-256 que garantiza la integridad del documento. Cualquier modificación al contenido invalidará el hash. El hash puede ser verificado mediante herramientas de validación de documentos.
+      <strong>AUTENTICIDAD DEL DOCUMENTO:</strong> ${seal ? `Este informe fue aprobado y sellado. Su autenticidad e integridad pueden comprobarse con el código <strong>${sealCode}</strong> en ${sealUrl}, donde además se puede verificar que el archivo no ha sido modificado.` : "Este documento es un borrador y no tiene validez hasta su aprobación."}
     </div>
   </div>
 
@@ -913,9 +1013,41 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       : ""
   }
 
+  <div class="section page-break">
+    <h2>13. CERTIFICACIÓN Y FIRMAS</h2>
+    ${toParagraphs(fill(tpl.certificationText))}
+    <div class="signature-grid">
+      <div class="signature-box">
+        <strong>${authorLine || "Perito valuador"}</strong><br/>
+        Perito valuador${author?.professionalRegistry ? ` · Registro: ${author.professionalRegistry}` : ""}<br/>
+        ${author?.identification ? `C.I./RUC: ${author.identification}<br/>` : ""}
+        <span style="font-size: 8pt; color: #64748b;">Firma electrónica del perito</span>
+      </div>
+      <div class="signature-box">
+        <strong>${seal ? sealApprover : "Pendiente de aprobación"}</strong><br/>
+        Revisión y aprobación técnica<br/>
+        ${seal ? `Aprobado el ${formattedDate}` : ""}
+      </div>
+    </div>
+    ${
+      seal
+        ? `<div class="seal-box">
+      ${qrDataUrl ? `<img src="${qrDataUrl}" alt="QR de verificación" />` : ""}
+      <div>
+        <div style="font-weight: 700; color: #15803d; font-size: 12pt;">INFORME APROBADO Y SELLADO</div>
+        <div>Código de verificación: <strong style="font-size: 13pt; letter-spacing: 1px;">${sealCode}</strong></div>
+        <div style="font-size: 9pt;">Verifique la autenticidad en: ${sealUrl}</div>
+        <div style="font-size: 8pt; color: #64748b; margin-top: 6px;">En esa página puede comprobar que el archivo que recibió es idéntico al emitido. Si fue firmado electrónicamente, la firma puede validarse además con FirmaEC.</div>
+      </div>
+    </div>`
+        : ""
+    }
+    ${tpl.footerText ? `<div style="margin-top: 20px; font-size: 9pt; color: #475569;">${toParagraphs(tpl.footerText)}</div>` : ""}
+  </div>
+
   <div class="footer">
     <div class="highlight-box">
-      <p style="margin: 0;"><strong>Hash del Documento:</strong> ${report.documentHash}</p>
+      <p style="margin: 0;"><strong>Huella del contenido (SHA-256):</strong> ${report.documentHash}</p>
     </div>
     <p><strong>Timestamp de Generación:</strong> ${reportTimestamp}</p>
     <p><strong>Fecha y Hora de Emisión:</strong> ${formattedDate}</p>
@@ -925,7 +1057,7 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
       <div><strong>Método de Cálculo:</strong> ${metodoDep}</div>
       <div><strong>Estado:</strong> ${estadoReporte}</div>
     </div>
-    <p style="margin-top: 20px; font-weight: 600;">Este reporte fue generado automáticamente por TasaciónEC</p>
+    <p style="margin-top: 20px; font-weight: 600;">Cálculos realizados con TasaciónEC; las conclusiones y la responsabilidad del avalúo son del perito firmante.</p>
     <p style="font-size: 8pt;">© ${new Date().getFullYear()} TasaciónEC - Todos los derechos reservados</p>
   </div>
 </body>
@@ -933,85 +1065,130 @@ function generateReportHTML(rawReport: any, rawProperty: any): string {
   `;
 }
 
-export const generatePDF = protectedProcedure
-  .input(
-    z.object({
-      reportId: z.number(),
+type ReportForPdf = NonNullable<
+  Awaited<ReturnType<typeof loadReportForPdf>>
+>;
+
+export function loadReportForPdf(reportId: number) {
+  return db.valuationReport.findUnique({
+    where: { id: reportId },
+    include: reportPdfInclude,
+  });
+}
+
+/**
+ * Genera el PDF de un informe. Sin `seal` es un borrador (marca de agua); con
+ * `seal` es el documento definitivo que se emite al aprobar.
+ */
+export async function renderReportPdf(
+  report: ReportForPdf,
+  seal: PdfSeal | null,
+): Promise<Buffer> {
+  // Las fotos están en un bucket privado: el navegador del servidor las
+  // descarga con URLs firmadas del endpoint interno.
+  const photos = await withSignedPhotoUrls(report.property.photos, {
+    internal: true,
+  });
+  const qrDataUrl = seal
+    ? await QRCode.toDataURL(seal.verifyUrl, { margin: 1, width: 220 })
+    : null;
+  const html = generateReportHTML(
+    report,
+    { ...report.property, photos },
+    seal,
+    qrDataUrl,
+  );
+  return generatePDFFromHTML(html);
+}
+
+/** Documento a entregar: firmado > sellado > borrador. */
+function bestDocument(report: {
+  id: number;
+  version: number;
+  signedPdfKey: string | null;
+  sealedPdfKey: string | null;
+  pdfKey: string | null;
+}) {
+  if (report.signedPdfKey)
+    return { key: report.signedPdfKey, kind: "SIGNED" as const };
+  if (report.sealedPdfKey)
+    return { key: report.sealedPdfKey, kind: "SEALED" as const };
+  if (report.pdfKey) return { key: report.pdfKey, kind: "DRAFT" as const };
+  return null;
+}
+
+async function documentUrl(
+  report: Parameters<typeof bestDocument>[0],
+): Promise<{ url: string; kind: "SIGNED" | "SEALED" | "DRAFT" } | null> {
+  const doc = bestDocument(report);
+  if (!doc) return null;
+  const suffix =
+    doc.kind === "SIGNED" ? "firmado" : doc.kind === "SEALED" ? "aprobado" : "borrador";
+  return {
+    kind: doc.kind,
+    url: await signedDownloadUrl(doc.key, {
+      fileName: `informe-${report.id}-v${report.version}-${suffix}.pdf`,
     }),
-  )
+  };
+}
+
+async function assertCanRead(
+  report: { userId: number },
+  user: { id: number; role: "APPRAISER" | "SUPERVISOR" | "ADMIN"; email: string; name: string },
+) {
+  if (report.userId !== user.id && !isReviewer(user)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
+  }
+}
+
+/**
+ * Devuelve el PDF del informe. Si ya fue aprobado entrega el documento
+ * sellado (o el firmado); nunca lo regenera. Si no, genera un borrador.
+ */
+export const generatePDF = protectedProcedure
+  .input(z.object({ reportId: z.number() }))
   .mutation(async ({ input, ctx }) => {
-    const userId = ctx.user.id;
-
-    const report = await db.valuationReport.findUnique({
-      where: { id: input.reportId },
-      include: {
-        property: {
-          include: {
-            photos: true,
-          },
-        },
-      },
-    });
-
+    const report = await loadReportForPdf(input.reportId);
     if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    await assertCanRead(report, ctx.user);
+
+    if (report.sealedPdfKey) {
+      const doc = await documentUrl(report);
+      return { pdfUrl: doc!.url, kind: doc!.kind, report };
+    }
+    if (report.status === "GENERATING") {
       throw new TRPCError({
-        code: "NOT_FOUND",
-        message: "Report not found",
+        code: "BAD_REQUEST",
+        message: "El informe todavía se está generando.",
       });
     }
 
-    if (report.userId !== userId) {
-      const user = await db.user.findUnique({ where: { id: userId } });
-      if (user?.role !== "ADMIN" && user?.role !== "SUPERVISOR") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Access denied",
-        });
-      }
-    }
-
     try {
-      const html = generateReportHTML(report, report.property);
-
-      const pdfBuffer = await generatePDFFromHTML(html);
-
-      const objectKey = `reports/report-${report.id}-${Date.now()}.pdf`;
-
-      await s3Client.send(
-        new PutObjectCommand({
-          Bucket: "property-photos", // Tu bucket de Supabase
-          Key: objectKey,
-          Body: pdfBuffer,
-          ContentType: "application/pdf",
-          ContentLength: pdfBuffer.length,
-        }),
-      );
-
-      const pdfUrl = `${minioBaseUrl}/property-photos/${objectKey}`;
+      const pdfBuffer = await renderReportPdf(report, null);
+      const objectKey = `reports/report-${report.id}-v${report.version}-draft-${Date.now()}.pdf`;
+      await putObject(objectKey, pdfBuffer, "application/pdf");
 
       const updatedReport = await db.valuationReport.update({
-        where: { id: input.reportId },
-        data: {
-          pdfUrl,
-        },
+        where: { id: report.id },
+        data: { pdfKey: objectKey },
       });
 
       await db.auditLog.create({
         data: {
-          userId,
+          userId: ctx.user.id,
           action: "PDF_GENERATED",
           entity: "ValuationReport",
           entityId: report.id,
           reportId: report.id,
           propertyId: report.propertyId,
-          metadata: JSON.stringify({ pdfUrl }),
+          metadata: JSON.stringify({ objectKey, kind: "DRAFT" }),
         },
       });
 
-      return {
-        pdfUrl,
-        report: updatedReport,
-      };
+      const doc = await documentUrl(updatedReport);
+      return { pdfUrl: doc!.url, kind: doc!.kind, report: updatedReport };
     } catch (error) {
       console.error("Error generating PDF:", error);
       throw new TRPCError({
@@ -1019,4 +1196,26 @@ export const generatePDF = protectedProcedure
         message: "Failed to generate PDF",
       });
     }
+  });
+
+/** URL firmada (1 h) del mejor documento disponible, sin regenerar nada. */
+export const getReportDocumentUrl = protectedProcedure
+  .input(z.object({ reportId: z.number() }))
+  .query(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: {
+        id: true,
+        userId: true,
+        version: true,
+        signedPdfKey: true,
+        sealedPdfKey: true,
+        pdfKey: true,
+      },
+    });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    await assertCanRead(report, ctx.user);
+    return documentUrl(report);
   });

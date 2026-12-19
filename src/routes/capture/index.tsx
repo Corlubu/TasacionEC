@@ -14,7 +14,7 @@ export const Route = createFileRoute("/capture/")({
 
 function CapturePage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(
     null

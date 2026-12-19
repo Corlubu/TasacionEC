@@ -21,7 +21,7 @@ export const Route = createFileRoute("/reviews")({
 
 function ReviewsInboxPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
 
   // Protección de Ruta Doble

@@ -52,6 +52,9 @@ RUN NODE_ENV=production \
     ADMIN_PASSWORD=build-only \
     JWT_SECRET=build-only-placeholder-not-used-at-runtime \
     GEMINI_API_KEY=build-only \
+    S3_ENDPOINT=http://build-only.invalid \
+    S3_ACCESS_KEY=build-only \
+    S3_SECRET_KEY=build-only \
     DATABASE_URL=postgresql://build:build@localhost:5432/build \
     pnpm run build
 

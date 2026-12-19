@@ -24,7 +24,7 @@ function LoginPage() {
   const loginMutation = useMutation(
     trpc.login.mutationOptions({
       onSuccess: (result) => {
-        setAuth(result.token, result.user);
+        setAuth(result.user);
         toast.success("¡Bienvenido de vuelta!");
         navigate({ to: "/dashboard" });
       },

@@ -14,7 +14,7 @@ function handleAuthError(error: unknown) {
   if (
     error instanceof TRPCClientError &&
     (error.data as { code?: string } | undefined)?.code === "UNAUTHORIZED" &&
-    useAuthStore.getState().token
+    useAuthStore.getState().user
   ) {
     useAuthStore.getState().clearAuth();
     if (!window.location.pathname.startsWith("/login")) {

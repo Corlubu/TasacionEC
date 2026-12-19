@@ -21,6 +21,15 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default("gemini-3.5-flash"),
   // Opcional: endpoint alternativo (proxy corporativo o servidor de pruebas).
   GEMINI_BASE_URL: z.string().url().optional(),
+
+  // Almacenamiento S3 compatible. El bucket debe ser privado.
+  S3_ENDPOINT: z.string().url(),
+  // Endpoint visto desde el navegador, si difiere del interno (Docker/K8s).
+  S3_PUBLIC_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().default("us-east-1"),
+  S3_BUCKET: z.string().default("property-photos"),
+  S3_ACCESS_KEY: z.string().min(1),
+  S3_SECRET_KEY: z.string().min(1),
 });
 
 export const env = envSchema.parse(process.env);

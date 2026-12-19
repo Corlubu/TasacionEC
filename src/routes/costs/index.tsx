@@ -22,7 +22,7 @@ export const Route = createFileRoute("/costs/")({
 
 function CostsPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
 
   useEffect(() => {

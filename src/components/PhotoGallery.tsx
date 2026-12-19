@@ -1,7 +1,6 @@
 import { useState, useRef } from "react";
 import { useTRPC } from "~/trpc/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useAuthStore } from "~/stores/auth-store";
 import { Upload, X, Image, Loader2, AlertCircle } from "lucide-react";
 import toast from "react-hot-toast";
 
@@ -16,7 +15,6 @@ export function PhotoGallery({
   propertyStatus,
   onPhotosChange,
 }: PhotoGalleryProps) {
-  const { token } = useAuthStore();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);

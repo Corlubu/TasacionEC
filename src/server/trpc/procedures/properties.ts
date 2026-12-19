@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
+import { withSignedPhotoUrls } from "~/server/storage";
 
 // 🚨 MAGIA APLICADA: Helper mejorado para procesar campos numéricos
 // Convierte strings vacíos a undefined (para evitar que Prisma guarde un 0 por error)
@@ -425,7 +426,8 @@ export const getProperty = protectedProcedure
       }
     }
 
-    return property;
+    // Bucket privado: las fotos se entregan con URLs firmadas temporales.
+    return { ...property, photos: await withSignedPhotoUrls(property.photos) };
   });
 
 export const getPropertyStats = protectedProcedure

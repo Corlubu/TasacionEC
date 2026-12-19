@@ -13,7 +13,7 @@ export default defineEventHandler((event) => {
     endpoint: "/trpc",
     req: request,
     router: appRouter,
-    createContext: ({ req }) => createContext({ req }),
+    createContext: ({ req, resHeaders }) => createContext({ req, resHeaders }),
     onError({ error, path }) {
       console.error(`tRPC error on '${path}':`, error);
     },

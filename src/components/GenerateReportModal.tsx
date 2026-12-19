@@ -63,6 +63,14 @@ export function GenerateReportModal({
   const [notes, setNotes] = useState("");
   const [cadastral, setCadastral] = useState("");
   const [initialized, setInitialized] = useState(false);
+  const [templateId, setTemplateId] = useState<string>("");
+  const [revisionReason, setRevisionReason] = useState("");
+  const templatesQuery = useQuery(trpc.listReportTemplates.queryOptions());
+  // Si ya hay un informe aprobado vigente, el nuevo será una revisión que lo
+  // reemplace al aprobarse (el servidor aplica la misma regla).
+  const versionsQuery = useQuery(trpc.getReportVersions.queryOptions({ propertyId }));
+  const revisionOf =
+    versionsQuery.data?.find((v) => v.status === "APPROVED" && !v.supersededAt) ?? null;
 
   const selectedRate = data?.constructionRates.find((r) => r.quality === quality)?.rate ?? null;
 
@@ -135,8 +143,13 @@ export function GenerateReportModal({
 
   const weightSum = input.weights.market + input.weights.cost + input.weights.income;
   const p = preview.data;
+  const revisionOk = !revisionOf || revisionReason.trim().length >= 20;
   const canSubmit =
-    !!p && p.errors.length === 0 && notes.trim().length >= 30 && !generate.isPending;
+    !!p &&
+    p.errors.length === 0 &&
+    notes.trim().length >= 30 &&
+    revisionOk &&
+    !generate.isPending;
 
   const field = "w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500";
   const section = "space-y-3 rounded-lg border border-gray-200 p-4";
@@ -299,6 +312,37 @@ export function GenerateReportModal({
                   <input className={field} value={cadastral} onChange={(e) => setCadastral(e.target.value)} inputMode="decimal" />
                 </label>
               </div>
+
+              {/* Plantilla y versión */}
+              <div className={section}>
+                <h3 className="font-semibold text-gray-800">5. Plantilla y versión</h3>
+                <label className="block">
+                  <span className="text-xs text-gray-600">Plantilla del informe (alcance, condiciones limitantes y declaración)</span>
+                  <select className={field} value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+                    <option value="">Automática (predeterminada para el propósito del avalúo)</option>
+                    {templatesQuery.data?.templates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                        {t.institution ? ` — ${t.institution}` : ""}
+                        {t.isDefault ? " (predeterminada)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {revisionOf ? (
+                  <label className="block">
+                    <span className="text-xs text-gray-600">
+                      Motivo de la revisión * — este informe será la versión {revisionOf.version + 1} y, al aprobarse, reemplazará al informe N.º {revisionOf.id}
+                    </span>
+                    <textarea className={field} rows={3} value={revisionReason} onChange={(e) => setRevisionReason(e.target.value)} />
+                    <span className={`text-xs ${revisionReason.trim().length < 20 ? "text-amber-600" : "text-gray-400"}`}>
+                      {revisionReason.trim().length}/20 caracteres mínimo
+                    </span>
+                  </label>
+                ) : (
+                  <p className="text-xs text-gray-500">Versión 1 del informe de esta propiedad.</p>
+                )}
+              </div>
             </div>
 
             {/* Vista previa */}
@@ -340,7 +384,14 @@ export function GenerateReportModal({
                 {preview.isError && <p className="text-xs text-red-600">{preview.error.message}</p>}
                 <button
                   disabled={!canSubmit}
-                  onClick={() => generate.mutate({ ...input, reconciliationNotes: notes })}
+                  onClick={() =>
+                    generate.mutate({
+                      ...input,
+                      reconciliationNotes: notes,
+                      templateId: templateId ? Number(templateId) : null,
+                      revisionReason: revisionOf ? revisionReason : undefined,
+                    })
+                  }
                   className="flex w-full items-center justify-center space-x-2 rounded-lg bg-gradient-to-r from-purple-600 to-pink-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {generate.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Sparkles className="h-5 w-5" />}
