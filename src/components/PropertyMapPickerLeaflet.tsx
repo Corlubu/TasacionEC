@@ -34,6 +34,9 @@ export function PropertyMapPickerLeaflet({
   useEffect(() => {
     // Leaflet se importa dinámicamente para evitar problemas con SSR.
     let map: L.Map | undefined;
+    // En modo estricto React monta, desmonta y vuelve a montar: si el
+    // desmontaje llega antes de que termine la importación, no se crea el mapa.
+    let cancelled = false;
 
     const initMap = async () => {
       try {
@@ -49,7 +52,7 @@ export function PropertyMapPickerLeaflet({
           shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
         });
 
-        if (!containerRef.current) return;
+        if (cancelled || !containerRef.current) return;
 
         const newMap = leaflet.map(containerRef.current, {
           center: [lat, lng],
@@ -101,7 +104,10 @@ export function PropertyMapPickerLeaflet({
 
     // Cleanup
     return () => {
+      cancelled = true;
       map?.remove();
+      mapRef.current = null;
+      markerRef.current = null;
     };
   }, []);
 
