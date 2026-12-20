@@ -56,26 +56,11 @@ export function consoleForwardPlugin(
       }
     },
 
-    transformIndexHtml: {
-      order: "pre",
-      handler(html) {
-        if (!enabled) {
-          return html;
-        }
-
-        // Check if the virtual module is already imported
-        if (html.includes("virtual:console-forward")) {
-          return html;
-        }
-
-        // Inject the import script in the head section
-        return html.replace(
-          /<head[^>]*>/i,
-          (match) =>
-            `${match}\n    <script type="module">import "virtual:console-forward";</script>`,
-        );
-      },
-    },
+    // Antes se inyectaba un <script type="module"> en línea dentro de
+    // index.html. Vite convierte esos scripts en módulos
+    // "index.html?html-proxy&index=0.js" y en Windows (rutas con letra de
+    // unidad) falla con "No matching HTML proxy module found". Ahora el módulo
+    // se importa desde src/main.tsx solo en desarrollo.
 
     load(id) {
       if (id === resolvedVirtualModuleId) {

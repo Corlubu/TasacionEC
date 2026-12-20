@@ -15,17 +15,32 @@ const router = createRouter();
 // Initialize offline sync listeners
 initializeOfflineSync();
 
-// Register service worker for PWA functionality
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
-      .then((registration) => {
-        console.log('Service Worker registered:', registration);
-      })
-      .catch((error) => {
-        console.log('Service Worker registration failed:', error);
+// Reenvío de la consola del navegador al servidor (solo en desarrollo).
+if (import.meta.env.DEV) {
+  void import("virtual:console-forward");
+}
+
+// Service worker (PWA) solo en producción. En desarrollo un worker registrado
+// puede servir HTML o módulos de una sesión anterior de Vite y provocar
+// errores como "No matching HTML proxy module found": se desregistra y se
+// borran sus cachés.
+if ("serviceWorker" in navigator) {
+  if (import.meta.env.PROD) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch((error) => {
+        console.warn("No se pudo registrar el service worker:", error);
       });
-  });
+    });
+  } else {
+    void navigator.serviceWorker.getRegistrations().then((registrations) => {
+      for (const registration of registrations) void registration.unregister();
+    });
+    if ("caches" in window) {
+      void caches.keys().then((keys) => {
+        for (const key of keys) void caches.delete(key);
+      });
+    }
+  }
 }
 
 const rootElement = document.getElementById("root")!;
