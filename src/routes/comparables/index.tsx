@@ -15,7 +15,6 @@ import {
   Loader2,
   ArrowRight,
   DollarSign,
-  Ruler,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -42,7 +41,7 @@ interface SearchForm {
 
 function ComparablesPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
   const searchParams = Route.useSearch();
 
@@ -58,7 +57,7 @@ function ComparablesPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -78,7 +77,6 @@ function ComparablesPage() {
   const searchQuery = useQuery(
     trpc.searchPropertiesNearLocation.queryOptions(
       {
-        token: token!,
         latitude: searchLocation?.lat || 0,
         longitude: searchLocation?.lng || 0,
         radiusKm: searchParams.radius || 5,
@@ -86,7 +84,7 @@ function ComparablesPage() {
         offset: 0,
       },
       {
-        enabled: !!searchLocation && !!token,
+        enabled: !!searchLocation && !!user,
       }
     )
   );
@@ -95,10 +93,6 @@ function ComparablesPage() {
 
   // Calculate market statistics
   const marketStats = properties.length > 0 ? {
-    avgPrice: properties.reduce((sum, p) => sum + (p.builtArea ? (p.builtArea * 800) : 0), 0) / properties.length,
-    minPrice: Math.min(...properties.map(p => p.builtArea ? (p.builtArea * 800) : 0)),
-    maxPrice: Math.max(...properties.map(p => p.builtArea ? (p.builtArea * 800) : 0)),
-    avgPricePerM2: properties.reduce((sum, p) => sum + (p.builtArea ? 800 : 0), 0) / properties.length,
     avgArea: properties.reduce((sum, p) => sum + (p.builtArea || 0), 0) / properties.length,
     avgAge: properties.filter(p => p.yearBuilt).reduce((sum, p) => sum + (new Date().getFullYear() - (p.yearBuilt || 0)), 0) / properties.filter(p => p.yearBuilt).length,
   } : null;
@@ -117,7 +111,7 @@ function ComparablesPage() {
         setValue("latitude", lat.toString());
         setValue("longitude", lng.toString());
         setSearchLocation({ lat, lng });
-        navigate({
+        void navigate({
           to: "/comparables",
           search: { lat, lng, radius: searchParams.radius || 5 },
         });
@@ -147,7 +141,7 @@ function ComparablesPage() {
     }
 
     setSearchLocation({ lat, lng });
-    navigate({
+    void navigate({
       to: "/comparables",
       search: { lat, lng, radius: data.radiusKm },
     });
@@ -191,7 +185,7 @@ function ComparablesPage() {
 
         {/* Search Form */}
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-6">
             {/* Info Banner */}
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex items-start space-x-3">
               <BarChart3 className="w-5 h-5 text-blue-600 mt-0.5 flex-shrink-0" />
@@ -316,32 +310,15 @@ function ComparablesPage() {
           </form>
         </div>
 
+        <div className="mb-6 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+          Esta búsqueda muestra inmuebles ya registrados en la plataforma cerca de un punto. Los
+          comparables de mercado (ofertas y ventas con sus precios y factores de homologación) se
+          registran en cada inmueble, en la pestaña «Comparables».
+        </div>
+
         {/* Market Statistics */}
         {searchLocation && marketStats && properties.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-              <div className="flex items-center justify-between mb-4">
-                <div className="p-3 rounded-lg bg-blue-50">
-                  <DollarSign className="w-6 h-6 text-blue-600" />
-                </div>
-              </div>
-              <h3 className="text-2xl font-bold text-gray-900">
-                ${Math.round(marketStats.avgPrice).toLocaleString("es-EC")}
-              </h3>
-              <p className="text-sm text-gray-600">Precio Promedio</p>
-            </div>
-
-            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-              <div className="flex items-center justify-between mb-4">
-                <div className="p-3 rounded-lg bg-green-50">
-                  <Ruler className="w-6 h-6 text-green-600" />
-                </div>
-              </div>
-              <h3 className="text-2xl font-bold text-gray-900">
-                ${Math.round(marketStats.avgPricePerM2).toLocaleString("es-EC")}
-              </h3>
-              <p className="text-sm text-gray-600">Precio por m²</p>
-            </div>
 
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
               <div className="flex items-center justify-between mb-4">
@@ -426,8 +403,6 @@ function ComparablesPage() {
               /* Results List */
               <div className="space-y-4">
                 {properties.map((property, index) => {
-                  const estimatedPrice = (property.builtArea || 0) * 800;
-                  const pricePerM2 = property.builtArea ? estimatedPrice / property.builtArea : 0;
                   const age = property.yearBuilt ? new Date().getFullYear() - property.yearBuilt : null;
 
                   return (
@@ -459,18 +434,6 @@ function ComparablesPage() {
 
                             {/* Property Details Grid */}
                             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
-                              <div>
-                                <p className="text-xs text-gray-500">Precio Estimado</p>
-                                <p className="text-sm font-semibold text-gray-900">
-                                  ${Math.round(estimatedPrice).toLocaleString("es-EC")}
-                                </p>
-                              </div>
-                              <div>
-                                <p className="text-xs text-gray-500">Precio por m²</p>
-                                <p className="text-sm font-semibold text-blue-600">
-                                  ${Math.round(pricePerM2).toLocaleString("es-EC")}
-                                </p>
-                              </div>
                               {property.builtArea && (
                                 <div>
                                   <p className="text-xs text-gray-500">Área Construida</p>
@@ -511,7 +474,7 @@ function ComparablesPage() {
                           </div>
                         </div>
                         <button
-                          onClick={() => navigate({ to: `/properties/${property.id}` })}
+                          onClick={() => void navigate({ to: `/properties/${property.id}` })}
                           className="flex items-center space-x-2 px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-semibold hover:bg-blue-100 transition-colors"
                         >
                           <span>Ver Detalles</span>

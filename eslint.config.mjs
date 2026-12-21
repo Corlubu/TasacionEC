@@ -31,6 +31,16 @@ export default tseslint.config([
     },
   },
   {
+    // Service worker: JavaScript plano que se ejecuta fuera de la app, con sus
+    // propios globales (self, caches, clients). Sin reglas que requieran tipos.
+    files: ["public/sw.js"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      ...tseslint.configs.disableTypeChecked.languageOptions,
+      globals: { ...globals.serviceworker },
+    },
+  },
+  {
     ignores: [".vinxi/", ".output/", "src/generated", "app.config.timestamp_*"],
   },
   {

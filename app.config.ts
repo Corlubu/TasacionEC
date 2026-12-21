@@ -86,7 +86,7 @@ export default createApp({
         reactRefresh(),
         nodePolyfills(),
         consoleForwardPlugin({
-          enabled: true,
+          enabled: env.NODE_ENV === "development",
           endpoint: "/api/debug/client-logs",
           levels: ["log", "warn", "error", "info", "debug"],
         }),

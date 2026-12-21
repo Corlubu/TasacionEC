@@ -6,6 +6,20 @@ import { useMutation } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { Upload, Download, FileText, CheckCircle, XCircle, AlertCircle, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
+import type { inferRouterInputs } from "@trpc/server";
+import type { AppRouter } from "~/server/trpc/root";
+
+type ImportInput = inferRouterInputs<AppRouter>["importProperties"];
+
+/** Fila leída del archivo, antes de que el servidor la valide. */
+interface ImportRow {
+  address?: string;
+  city?: string;
+  type?: string;
+  builtArea?: number;
+  landArea?: number;
+  [key: string]: unknown;
+}
 
 export const Route = createFileRoute("/properties/import/")({
   component: ImportPropertiesPage,
@@ -20,15 +34,15 @@ interface ImportResult {
 
 function ImportPropertiesPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [file, setFile] = useState<File | null>(null);
-  const [parsedData, setParsedData] = useState<any[] | null>(null);
+  const [parsedData, setParsedData] = useState<ImportRow[] | null>(null);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -38,7 +52,7 @@ function ImportPropertiesPage() {
         setImportResult(result);
         toast.success(`Importación completada: ${result.created} creadas, ${result.updated} actualizadas`);
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al importar propiedades");
       },
     })
@@ -58,18 +72,23 @@ function ImportPropertiesPage() {
 
     try {
       const text = await file.text();
-      let data: any[];
+      let data: ImportRow[];
 
       if (file.name.endsWith(".json")) {
-        data = JSON.parse(text);
+        const parsed: unknown = JSON.parse(text);
+        if (!Array.isArray(parsed)) {
+          toast.error("El JSON debe ser un arreglo de propiedades");
+          return;
+        }
+        data = parsed as ImportRow[];
       } else if (file.name.endsWith(".csv")) {
         // Simple CSV parser
         const lines = text.split("\n").filter((line) => line.trim());
-        const headers = lines[0].split(",").map((h) => h.trim());
+        const headers = (lines[0] ?? "").split(",").map((h) => h.trim());
         
         data = lines.slice(1).map((line) => {
           const values = line.split(",").map((v) => v.trim());
-          const obj: any = {};
+          const obj: ImportRow = {};
           
           headers.forEach((header, index) => {
             const value = values[index];
@@ -91,17 +110,20 @@ function ImportPropertiesPage() {
 
       setParsedData(data);
       toast.success(`${data.length} propiedades encontradas en el archivo`);
-    } catch (error: any) {
-      toast.error("Error al parsear el archivo: " + error.message);
+    } catch (error) {
+      toast.error(
+        "Error al parsear el archivo: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
     }
   };
 
   const handleImport = () => {
     if (!parsedData) return;
 
+    // El servidor valida cada fila con zod; aquí solo se reenvía lo leído.
     importMutation.mutate({
-      token: token!,
-      properties: parsedData,
+      properties: parsedData as unknown as ImportInput["properties"],
     });
   };
 
@@ -164,7 +186,7 @@ Av. Amazonas N24-03,Quito,Pichincha,170150,HOUSE,-0.1807,-78.4678,250,180,3,2.5,
         {/* Header */}
         <div className="mb-8">
           <button
-            onClick={() => navigate({ to: "/properties" })}
+            onClick={() => void navigate({ to: "/properties" })}
             className="text-blue-600 hover:text-blue-700 font-semibold mb-4 inline-flex items-center"
           >
             ← Volver a Propiedades
@@ -298,7 +320,7 @@ Av. Amazonas N24-03,Quito,Pichincha,170150,HOUSE,-0.1807,-78.4678,250,180,3,2.5,
 
               {file && !parsedData && (
                 <button
-                  onClick={parseFile}
+                  onClick={() => void parseFile()}
                   className="mt-4 w-full bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors"
                 >
                   Analizar Archivo
@@ -434,7 +456,7 @@ Av. Amazonas N24-03,Quito,Pichincha,170150,HOUSE,-0.1807,-78.4678,250,180,3,2.5,
                 )}
 
                 <button
-                  onClick={() => navigate({ to: "/properties" })}
+                  onClick={() => void navigate({ to: "/properties" })}
                   className="mt-6 w-full bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors"
                 >
                   Ver Propiedades Importadas

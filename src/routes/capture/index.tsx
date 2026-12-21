@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { DashboardLayout } from "~/components/DashboardLayout";
-import { PropertyForm } from "~/components/PropertyForm";
+import { PropertyForm, type PropertyFormData } from "~/components/PropertyForm";
 import { useAuthStore } from "~/stores/auth-store";
 import { useTRPC } from "~/trpc/react";
 import { useMutation } from "@tanstack/react-query";
@@ -14,7 +14,7 @@ export const Route = createFileRoute("/capture/")({
 
 function CapturePage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(
     null
@@ -23,7 +23,7 @@ function CapturePage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate]);
 
@@ -54,30 +54,30 @@ function CapturePage() {
     trpc.createProperty.mutationOptions({
       onSuccess: (data) => {
         toast.success("Propiedad registrada exitosamente");
-        navigate({ to: `/properties/${data.id}` });
+        void navigate({ to: `/properties/${data.id}` });
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al registrar la propiedad");
       },
     })
   );
 
-  const handleSubmit = (data: any) => {
+  const handleSubmit = (data: PropertyFormData) => {
     if (!location) {
       toast.error("Esperando ubicación GPS...");
       return;
     }
 
     createPropertyMutation.mutate({
-      token: token!,
       ...data,
+      inspectionDate: data.inspectionDate ? new Date(data.inspectionDate) : undefined,
       latitude: location.lat,
       longitude: location.lng,
     });
   };
 
   const handleCancel = () => {
-    navigate({ to: "/dashboard" });
+    void navigate({ to: "/dashboard" });
   };
 
   return (

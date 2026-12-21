@@ -1,36 +1,32 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { protectedProcedure, isReviewer } from "../main";
 import { db } from "~/server/db";
-// Importamos el nuevo cliente S3 y la base URL desde nuestro archivo minio.ts refactorizado
-import { s3Client, minioBaseUrl } from "~/server/minio";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
+import {
+  signedUploadUrl,
+  storageRef,
+  withSignedPhotoUrls,
+  deleteObject,
+} from "~/server/storage";
 
-// Importamos las utilidades oficiales de AWS SDK
-import { PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+// Solo imágenes y PDF (documentos escaneados).
+const ALLOWED_TYPES = /^(image\/(jpeg|jpg|png|webp|heic|heif)|application\/pdf)$/;
+const fileTypeSchema = z
+  .string()
+  .regex(ALLOWED_TYPES, "Tipo de archivo no permitido");
 
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
+// Evita rutas como "../otra-propiedad/x.jpg" o caracteres raros en la clave.
+function safeFileName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? "archivo";
+  return base.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "archivo";
 }
 
-export const generateUploadUrl = baseProcedure
+export const generateUploadUrl = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       fileName: z.string(),
-      fileType: z.string(),
+      fileType: fileTypeSchema,
       category: z.enum([
         "facade",
         "interior",
@@ -41,8 +37,8 @@ export const generateUploadUrl = baseProcedure
       ]),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property ownership
     const property = await db.property.findUnique({
@@ -58,16 +54,9 @@ export const generateUploadUrl = baseProcedure
 
     // Generate unique object key
     const timestamp = Date.now();
-    const objectKey = `property-${input.propertyId}/${timestamp}-${input.fileName}`;
+    const objectKey = `property-${input.propertyId}/${timestamp}-${safeFileName(input.fileName)}`;
 
-    // Generar URL prefirmada usando AWS SDK (válida por 10 minutos = 600 segundos)
-    const command = new PutObjectCommand({
-      Bucket: "property-photos",
-      Key: objectKey,
-      ContentType: input.fileType,
-    });
-
-    const uploadUrl = await getSignedUrl(s3Client, command, { expiresIn: 600 });
+    const uploadUrl = await signedUploadUrl(objectKey, input.fileType);
 
     return {
       uploadUrl,
@@ -75,10 +64,9 @@ export const generateUploadUrl = baseProcedure
     };
   });
 
-export const confirmPhotoUpload = baseProcedure
+export const confirmPhotoUpload = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       objectKey: z.string(),
       category: z.string(),
@@ -89,8 +77,8 @@ export const confirmPhotoUpload = baseProcedure
       deviceInfo: z.string().optional(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property ownership
     const property = await db.property.findUnique({
@@ -104,8 +92,19 @@ export const confirmPhotoUpload = baseProcedure
       });
     }
 
-    // Generate permanent URL
-    const url = `${minioBaseUrl}/property-photos/${input.objectKey}`;
+    // La clave debe pertenecer a esta propiedad (la emitió generateUploadUrl).
+    if (
+      !input.objectKey.startsWith(`property-${input.propertyId}/`) ||
+      input.objectKey.includes("..")
+    ) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Clave de archivo inválida",
+      });
+    }
+
+    // No se guarda una URL pública: el acceso se firma al leer.
+    const url = storageRef(input.objectKey);
 
     // Save photo metadata (Mantenemos el nombre 'minioKey' por compatibilidad con la BD, aunque ahora sea S3)
     const photo = await db.propertyPhoto.create({
@@ -137,22 +136,21 @@ export const confirmPhotoUpload = baseProcedure
     return photo;
   });
 
-export const getPropertyPhotos = baseProcedure
+export const getPropertyPhotos = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property ownership
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
     });
 
-    if (!property || property.userId !== userId) {
+    if (!property || (property.userId !== userId && !isReviewer(ctx.user))) {
       throw new TRPCError({
         code: "FORBIDDEN",
         message: "Property not found or access denied",
@@ -164,19 +162,18 @@ export const getPropertyPhotos = baseProcedure
       orderBy: { createdAt: "desc" },
     });
 
-    return photos;
+    return withSignedPhotoUrls(photos);
   });
 
-export const generateBatchUploadUrls = baseProcedure
+export const generateBatchUploadUrls = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       files: z
         .array(
           z.object({
             fileName: z.string(),
-            fileType: z.string(),
+            fileType: fileTypeSchema,
             category: z.enum([
               "facade",
               "interior",
@@ -191,8 +188,8 @@ export const generateBatchUploadUrls = baseProcedure
         .max(20),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Verify property ownership
     const property = await db.property.findUnique({
@@ -225,17 +222,9 @@ export const generateBatchUploadUrls = baseProcedure
       input.files.map(async (file) => {
         const timestamp = Date.now();
         const randomId = Math.random().toString(36).substring(7);
-        const objectKey = `property-${input.propertyId}/${timestamp}-${randomId}-${file.fileName}`;
+        const objectKey = `property-${input.propertyId}/${timestamp}-${randomId}-${safeFileName(file.fileName)}`;
 
-        const command = new PutObjectCommand({
-          Bucket: "property-photos",
-          Key: objectKey,
-          ContentType: file.fileType,
-        });
-
-        const uploadUrl = await getSignedUrl(s3Client, command, {
-          expiresIn: 600,
-        });
+        const uploadUrl = await signedUploadUrl(objectKey, file.fileType);
 
         return {
           fileName: file.fileName,
@@ -253,15 +242,14 @@ export const generateBatchUploadUrls = baseProcedure
     };
   });
 
-export const deletePropertyPhoto = baseProcedure
+export const deletePropertyPhoto = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       photoId: z.number(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Get photo with property info
     const photo = await db.propertyPhoto.findUnique({
@@ -299,16 +287,13 @@ export const deletePropertyPhoto = baseProcedure
       where: { id: input.photoId },
     });
 
-    // Opcional: Eliminar de Supabase/AWS S3 usando el SDK
-    // try {
-    //   const command = new DeleteObjectCommand({
-    //     Bucket: "property-photos",
-    //     Key: photo.minioKey,
-    //   });
-    //   await s3Client.send(command);
-    // } catch (error) {
-    //   console.error("Error deleting from Storage:", error);
-    // }
+    try {
+      await deleteObject(photo.minioKey);
+    } catch (error) {
+      // El registro ya se eliminó; un objeto huérfano no expone datos porque
+      // el bucket es privado.
+      console.error("Error eliminando el objeto del almacenamiento:", error);
+    }
 
     // Create audit log
     await db.auditLog.create({

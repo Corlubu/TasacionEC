@@ -24,11 +24,11 @@ function LoginPage() {
   const loginMutation = useMutation(
     trpc.login.mutationOptions({
       onSuccess: (result) => {
-        setAuth(result.token, result.user);
+        setAuth(result.user);
         toast.success("¡Bienvenido de vuelta!");
-        navigate({ to: "/dashboard" });
+        void navigate({ to: "/dashboard" });
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al iniciar sesión");
       },
     })
@@ -67,7 +67,7 @@ function LoginPage() {
             Iniciar Sesión
           </h2>
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-5">
             <div>
               <label
                 htmlFor="email"

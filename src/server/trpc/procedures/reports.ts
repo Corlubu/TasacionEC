@@ -1,221 +1,138 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { Prisma, ValuationObject } from "@prisma/client";
+import { protectedProcedure, roleProcedure, isReviewer } from "../main";
+import { checkReportTransition } from "~/server/valuation/reportWorkflow";
 import { db } from "~/server/db";
-import { generateText, generateObject } from "ai";
-import { google } from "@ai-sdk/google";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
+import { generateText } from "ai";
+import { reportModel } from "~/server/ai";
+import {
+  buildParametersSnapshot,
+  propertyValuationInclude,
+  QUALITY_LABELS,
+  resolveValuation,
+  valuationInputSchema,
+} from "~/server/valuation/resolve";
 import crypto from "crypto";
+import { env } from "~/server/env";
+import {
+  generateVerificationCode,
+  sha256Hex,
+  verifyUrl,
+  checkSignedPdf,
+} from "~/server/valuation/seal";
+import { snapshotFromTemplate } from "~/server/valuation/templates";
+import {
+  DEFAULT_VALIDITY_MONTHS,
+  computeValidUntil,
+  consentIssue,
+  submissionIssues,
+} from "~/server/valuation/compliance";
+import {
+  deleteObject,
+  getObjectBuffer,
+  putObject,
+  signedUploadUrl,
+  withSignedPhotoUrls,
+} from "~/server/storage";
+import { loadReportForPdf, renderReportPdf } from "./pdf";
 
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
+const generateReportInputSchema = valuationInputSchema.extend({
+  // null/ausente = plantilla predeterminada para el propósito del avalúo
+  templateId: z.number().int().nullable().optional(),
+  // Obligatorio cuando ya existe un informe aprobado de esta propiedad
+  revisionReason: z.string().trim().max(5000).optional(),
+});
+
+/** Plantilla a usar: la elegida, la predeterminada del propósito o la general. */
+async function pickTemplate(
+  templateId: number | null | undefined,
+  purpose: string | null | undefined,
+) {
+  if (templateId) {
+    const t = await db.reportTemplate.findUnique({ where: { id: templateId } });
+    if (!t || !t.active) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "La plantilla seleccionada no existe o fue desactivada.",
+      });
+    }
+    return t;
   }
-}
-
-// ========== DEPRECIATION CALCULATION FUNCTIONS ==========
-
-/**
- * Calculate depreciation using the Ross-Heidecke method
- * Formula: D = (Edad / Vida Útil Total) × (1 + (Edad / Vida Útil Total)) × Factor Estado × 0.5
- */
-function calculateRossHeideckeDepreciation(
-  chronologicalAge: number,
-  totalUsefulLife: number,
-  conservationState: string,
-): { depreciationPercent: number; remainingUsefulLife: number } {
-  // State factors based on conservation state
-  const stateFactors: Record<string, number> = {
-    EXCELLENT: 0.0, // 0% depreciation factor
-    GOOD: 0.32, // 32% depreciation factor
-    REGULAR: 0.5, // 50% depreciation factor
-    POOR: 0.72, // 72% depreciation factor
-    VERY_POOR: 0.9, // 90% depreciation factor
-  };
-
-  const stateFactor = stateFactors[conservationState] || 0.5;
-
-  // Prevent division by zero
-  if (totalUsefulLife === 0) {
-    return { depreciationPercent: 100, remainingUsefulLife: 0 };
-  }
-
-  const ageRatio = chronologicalAge / totalUsefulLife;
-
-  // Ross-Heidecke formula
-  const depreciationPercent = Math.min(
-    100,
-    ageRatio * (1 + ageRatio) * stateFactor * 50,
-  );
-
-  // Calculate remaining useful life considering both age and conservation state
-  const effectiveAge = chronologicalAge * (1 + stateFactor);
-  const remainingUsefulLife = Math.max(0, totalUsefulLife - effectiveAge);
-
-  return {
-    depreciationPercent: Math.round(depreciationPercent * 100) / 100,
-    remainingUsefulLife: Math.round(remainingUsefulLife * 100) / 100,
-  };
-}
-
-/**
- * Calculate depreciation using the Fitto-Corvini method
- * Formula: D = [1 - ((Vida Útil Remanente / Vida Útil Total)^2)] × 100
- */
-function calculateFittoCorviniDepreciation(
-  chronologicalAge: number,
-  totalUsefulLife: number,
-  conservationState: string,
-): { depreciationPercent: number; remainingUsefulLife: number } {
-  // State adjustment factors for effective age
-  const stateAdjustments: Record<string, number> = {
-    EXCELLENT: 0.8, // Property ages 20% slower
-    GOOD: 1.0, // Normal aging
-    REGULAR: 1.2, // Property ages 20% faster
-    POOR: 1.5, // Property ages 50% faster
-    VERY_POOR: 2.0, // Property ages twice as fast
-  };
-
-  const stateAdjustment = stateAdjustments[conservationState] || 1.0;
-
-  // Calculate effective age considering conservation state
-  const effectiveAge = chronologicalAge * stateAdjustment;
-
-  // Prevent division by zero
-  if (totalUsefulLife === 0) {
-    return { depreciationPercent: 100, remainingUsefulLife: 0 };
-  }
-
-  const remainingUsefulLife = Math.max(0, totalUsefulLife - effectiveAge);
-  const remainingRatio = remainingUsefulLife / totalUsefulLife;
-
-  // Fitto-Corvini formula
-  const depreciationPercent = Math.min(
-    100,
-    (1 - Math.pow(remainingRatio, 2)) * 100,
-  );
-
-  return {
-    depreciationPercent: Math.round(depreciationPercent * 100) / 100,
-    remainingUsefulLife: Math.round(remainingUsefulLife * 100) / 100,
-  };
-}
-
-/**
- * Determine total useful life based on property type and construction quality
- */
-function determineTotalUsefulLife(
-  propertyType: string,
-  structureType?: string,
-  conservationState?: string,
-): number {
-  // Base useful life by property type (years)
-  const baseUsefulLife: Record<string, number> = {
-    HOUSE: 50,
-    APARTMENT: 60,
-    COMMERCIAL: 40,
-    LAND: 0, // Land doesn't depreciate
-    INDUSTRIAL: 35,
-  };
-
-  let usefulLife = baseUsefulLife[propertyType] || 50;
-
-  // Adjust based on structure type
-  if (structureType === "REINFORCED_CONCRETE") {
-    usefulLife += 10;
-  } else if (structureType === "STEEL") {
-    usefulLife += 5;
-  } else if (structureType === "WOOD") {
-    usefulLife -= 10;
-  } else if (structureType === "ADOBE" || structureType === "BAHAREQUE") {
-    usefulLife -= 15;
-  }
-
-  return Math.max(20, usefulLife); // Minimum 20 years
-}
-
-/**
- * Calculate value of additional works with individual depreciation
- */
-async function calculateAdditionalWorksValue(propertyId: number): Promise<{
-  totalReplacementCost: number;
-  totalDepreciatedValue: number;
-  works: Array<{
-    name: string;
-    replacementCost: number;
-    depreciatedValue: number;
-  }>;
-}> {
-  const additionalWorks = await db.additionalWork.findMany({
-    where: { propertyId },
+  const defaults = await db.reportTemplate.findMany({
+    where: { active: true, isDefault: true },
+    orderBy: { updatedAt: "desc" },
   });
+  return (
+    defaults.find((t) => t.purpose && t.purpose === purpose) ??
+    defaults.find((t) => !t.purpose) ??
+    null
+  );
+}
 
-  let totalReplacementCost = 0;
-  let totalDepreciatedValue = 0;
-  const works = [];
-
-  for (const work of additionalWorks) {
-    totalReplacementCost += work.replacementCost;
-    totalDepreciatedValue += work.depreciatedValue;
-
-    works.push({
-      name: work.name,
-      replacementCost: work.replacementCost,
-      depreciatedValue: work.depreciatedValue,
-    });
-  }
-
-  return {
-    totalReplacementCost,
-    totalDepreciatedValue,
-    works,
+/** Último informe aprobado y vigente de la propiedad (base de una revisión). */
+/**
+ * Huella (SHA-256) de los datos del informe. Se recalcula cuando el perito
+ * corrige los textos, para que el hash siempre describa lo que se revisa.
+ */
+export function computeDocumentHash(r: {
+  propertyId: number;
+  marketValue: number | null;
+  costValue: number | null;
+  incomeValue: number | null;
+  cadastralValue: number | null | undefined;
+  realizationValue: number | null;
+  finalValue: number | null;
+  environmentDescription: string | null;
+  technicalDescription: string | null;
+  valueJustification: string | null;
+  parametersSnapshot: unknown;
+}): string {
+  const reportData = {
+    propertyId: r.propertyId,
+    marketValue: r.marketValue,
+    costValue: r.costValue,
+    incomeValue: r.incomeValue,
+    cadastralValue: r.cadastralValue,
+    realizationValue: r.realizationValue,
+    finalValue: r.finalValue,
+    environmentDescription: r.environmentDescription,
+    technicalDescription: r.technicalDescription,
+    valueJustification: r.valueJustification,
+    parametersSnapshot: r.parametersSnapshot,
   };
+  return crypto.createHash("sha256").update(JSON.stringify(reportData)).digest("hex");
+}
+
+function currentApprovedReport(propertyId: number) {
+  return db.valuationReport.findFirst({
+    where: { propertyId, status: "APPROVED", supersededAt: null },
+    orderBy: { version: "desc" },
+    select: { id: true, version: true },
+  });
+}
+
+// valuationRequest.valuationObject es texto libre; solo se guarda en el informe
+// si corresponde a un valor del enum.
+function toValuationObject(
+  value: string | null | undefined,
+): ValuationObject | undefined {
+  return value && value in ValuationObject
+    ? (value as ValuationObject)
+    : undefined;
 }
 
 // ========== TRPC PROCEDURES ==========
 
-export const generateReport = baseProcedure
-  .input(
-    z.object({
-      token: z.string(),
-      propertyId: z.number(),
-      depreciationMethod: z
-        .enum(["Ross-Heidecke", "Fitto-Corvini", "Lineal"])
-        .default("Ross-Heidecke"),
-      // Optional: Manual overrides for valuation
-      cadastralValue: z.number().optional(),
-      estimatedMonthlyRent: z.number().optional(),
-      operatingExpensesPercent: z.number().optional(), // As percentage of gross income
-      capitalizationRate: z.number().optional(), // As percentage
-    }),
-  )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+export const generateReport = protectedProcedure
+  .input(generateReportInputSchema)
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     // Get property with all related data
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
-      include: {
-        valuationRequest: true,
-        photos: true,
-        comparables: {
-          orderBy: { distance: "asc" },
-          take: 5,
-        },
-        riskAssessments: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-        },
-        additionalWorks: true,
-      },
+      include: propertyValuationInclude,
     });
 
     if (!property || property.userId !== userId) {
@@ -225,12 +142,59 @@ export const generateReport = baseProcedure
       });
     }
 
+    // LOPDP: sin consentimiento registrado no se procesan datos personales.
+    const consent = consentIssue(property.valuationRequest, property.legalOwner);
+    if (consent) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: consent });
+    }
+
+    // El cálculo se valida antes de llamar a la IA: si faltan tarifas, los
+    // pesos no suman 100, etc., se informa sin crear el informe.
+    const valuation = await resolveValuation(property, input);
+    if (valuation.errors.length) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: valuation.errors.join(" "),
+      });
+    }
+
+    // Versiones: si ya hay un informe aprobado, este es una revisión que lo
+    // reemplazará cuando sea aprobado, y debe explicar por qué se corrige.
+    const previous = await currentApprovedReport(property.id);
+    const revisionReason = input.revisionReason?.trim() || null;
+    if (previous && (!revisionReason || revisionReason.length < 20)) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Ya existe un informe aprobado (N.º ${previous.id}, versión ${previous.version}). Indica el motivo de la revisión (mínimo 20 caracteres).`,
+      });
+    }
+    const template = await pickTemplate(
+      input.templateId,
+      property.valuationRequest?.purpose,
+    );
+    const templateSnapshot = snapshotFromTemplate(template);
+
+    const finalValue = valuation.finalValue!;
+    const realizationValue = valuation.realizationValue!;
+    const marketValue = valuation.market.value;
+    const costValue = valuation.cost.value;
+    const incomeValue = valuation.income?.value ?? null;
+    const cadastralValue = input.cadastralValue;
+    const parametersSnapshot = buildParametersSnapshot(property, input, valuation);
+    const usd = (n: number | null | undefined) =>
+      n === null || n === undefined ? "N/D" : `$${Math.round(n).toLocaleString("es-EC")}`;
+
     // Create report record
     const report = await db.valuationReport.create({
       data: {
         propertyId: input.propertyId,
         userId,
         status: "GENERATING",
+        version: previous ? previous.version + 1 : 1,
+        previousVersionId: previous?.id ?? null,
+        revisionReason: previous ? revisionReason : null,
+        templateId: template?.id ?? null,
+        templateSnapshot: templateSnapshot as unknown as Prisma.InputJsonValue,
       },
     });
 
@@ -289,13 +253,12 @@ ${
 }
 
 ${
-  property.comparables.length > 0
-    ? `CONTEXTO DE MERCADO - ${property.comparables.length} Propiedades Comparables:
-${property.comparables.map((c, i) => `${i + 1}. $${Math.round(c.price).toLocaleString()} (${c.distance.toFixed(0)}m de distancia) - ${c.area}m², ${c.bedrooms || "N/A"} hab, ${c.bathrooms || "N/A"} baños, Año ${c.yearBuilt || "N/A"}`).join("\n")}
-Precio Promedio: $${Math.round(property.comparables.reduce((sum, c) => sum + c.price, 0) / property.comparables.length).toLocaleString()}
-Precio Promedio por m²: $${Math.round(property.comparables.reduce((sum, c) => sum + c.pricePerM2, 0) / property.comparables.length).toLocaleString()}
+  valuation.market.count > 0
+    ? `CONTEXTO DE MERCADO - ${valuation.market.count} comparables homologados:
+- Precio homologado promedio: ${usd(valuation.market.meanPricePerM2)} por m² (rango ${usd(valuation.market.minPricePerM2)} – ${usd(valuation.market.maxPricePerM2)})
+- Coeficiente de variación: ${((valuation.market.coefficientOfVariation ?? 0) * 100).toFixed(1)} %
 `
-    : ""
+    : "CONTEXTO DE MERCADO: no se registraron comparables."
 }
 
 INSTRUCCIONES:
@@ -319,10 +282,6 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5):
 
 Escribe en español, tono profesional, adecuado para documentación bancaria. Sé específico y analítico, referenciando los datos proporcionados.`;
 
-      const { text: environmentDescription } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: environmentPrompt,
-      });
 
       // ========== GENERATE TECHNICAL DESCRIPTION WITH GRANULAR SPECIFICATIONS ==========
       const technicalPrompt = `You are a professional real estate appraiser writing for a bank valuation report in Ecuador (complying with Superintendencia de Bancos regulations).
@@ -444,161 +403,12 @@ IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5):
 
 Escribe en español, tono profesional, adecuado para documentación bancaria. Sé minucioso y analítico.`;
 
-      const { text: technicalDescription } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: technicalPrompt,
-      });
-
-      // ========== CALCULATE VALUES ==========
-
-      // 1. MARKET VALUE (Homologation Method)
-      const avgComparablePrice =
-        property.comparables.length > 0
-          ? property.comparables.reduce((sum, c) => sum + c.adjustedPrice, 0) /
-            property.comparables.length
-          : 0;
-      const marketValue =
-        avgComparablePrice || (property.builtArea || 100) * 800;
-
-      // 2. COST VALUE (Replacement Cost Method)
-      const constructionCostPerM2 = 650; // $/m² - This should come from parametersSnapshot
-      const landValuePerM2 = 150; // $/m² - This should come from parametersSnapshot
-      const landValue = (property.landArea || 0) * landValuePerM2;
-      const constructionCostBase =
-        (property.builtArea || 0) * constructionCostPerM2;
-
-      // Calculate depreciation using selected method
-      const age = property.yearBuilt
-        ? new Date().getFullYear() - property.yearBuilt
-        : 0;
-      const totalUsefulLife = determineTotalUsefulLife(
-        property.type,
-        property.structureType || undefined,
-        property.conservationState || undefined,
-      );
-
-      let depreciationResult;
-      if (input.depreciationMethod === "Ross-Heidecke") {
-        depreciationResult = calculateRossHeideckeDepreciation(
-          age,
-          totalUsefulLife,
-          property.conservationState || "REGULAR",
-        );
-      } else if (input.depreciationMethod === "Fitto-Corvini") {
-        depreciationResult = calculateFittoCorviniDepreciation(
-          age,
-          totalUsefulLife,
-          property.conservationState || "REGULAR",
-        );
-      } else {
-        // Linear depreciation (fallback)
-        const depreciationRate = age > 5 ? Math.min((age - 5) * 0.05, 0.5) : 0;
-        depreciationResult = {
-          depreciationPercent: depreciationRate * 100,
-          remainingUsefulLife: Math.max(0, totalUsefulLife - age),
-        };
-      }
-
-      const depreciationAmount =
-        constructionCostBase * (depreciationResult.depreciationPercent / 100);
-      const constructionCost = constructionCostBase - depreciationAmount;
-
-      // 3. ADDITIONAL WORKS VALUE
-      const additionalWorksResult = await calculateAdditionalWorksValue(
-        input.propertyId,
-      );
-
-      // 4. COST VALUE TOTAL
-      const costValue =
-        landValue +
-        constructionCost +
-        additionalWorksResult.totalDepreciatedValue;
-
-      // 5. INCOME VALUE (Capitalization of Rents)
-      let incomeValue: number | undefined;
-      let estimatedMonthlyRent: number | undefined;
-      let annualGrossIncome: number | undefined;
-      let operatingExpenses: number | undefined;
-      let annualNetIncome: number | undefined;
-      let capitalizationRate: number | undefined;
-
-      if (input.estimatedMonthlyRent && input.estimatedMonthlyRent > 0) {
-        estimatedMonthlyRent = input.estimatedMonthlyRent;
-        annualGrossIncome = estimatedMonthlyRent * 12;
-
-        // Operating expenses (default 25% if not provided)
-        const operatingExpensesPercent = input.operatingExpensesPercent || 25;
-        operatingExpenses =
-          annualGrossIncome * (operatingExpensesPercent / 100);
-        annualNetIncome = annualGrossIncome - operatingExpenses;
-
-        // Capitalization rate (default 8% if not provided)
-        capitalizationRate = input.capitalizationRate || 8;
-        incomeValue = annualNetIncome / (capitalizationRate / 100);
-      }
-
-      // 6. FINAL VALUE (weighted average or decision)
-      let finalValue: number;
-      if (incomeValue) {
-        // If we have income value, use weighted average of all three methods
-        finalValue = marketValue * 0.5 + costValue * 0.3 + incomeValue * 0.2;
-      } else {
-        // Otherwise use market and cost only
-        finalValue = marketValue * 0.7 + costValue * 0.3;
-      }
-
-      // 7. CADASTRAL VALUE (if provided)
-      const cadastralValue = input.cadastralValue;
-
-      // 8. REALIZATION VALUE (typically 70-80% of market value for quick sale)
-      const realizationValue = marketValue * 0.75;
-
-      // ========== PARAMETERS SNAPSHOT FOR LEGAL IMMUTABILITY ==========
-      const parametersSnapshot = {
-        calculationDate: new Date().toISOString(),
-        depreciationMethod: input.depreciationMethod,
-        baseCosts: {
-          constructionCostPerM2,
-          landValuePerM2,
-        },
-        depreciationIndices: {
-          totalUsefulLife,
-          chronologicalAge: age,
-          depreciationPercent: depreciationResult.depreciationPercent,
-          remainingUsefulLife: depreciationResult.remainingUsefulLife,
-        },
-        conservationStateFactors: {
-          EXCELLENT: 0.0,
-          GOOD: 0.32,
-          REGULAR: 0.5,
-          POOR: 0.72,
-          VERY_POOR: 0.9,
-        },
-        marketData: {
-          comparablesCount: property.comparables.length,
-          avgComparablePrice,
-          avgPricePerM2:
-            property.comparables.length > 0
-              ? property.comparables.reduce((sum, c) => sum + c.pricePerM2, 0) /
-                property.comparables.length
-              : 0,
-        },
-        additionalWorks: additionalWorksResult.works,
-        valuationWeights: incomeValue
-          ? { market: 0.5, cost: 0.3, income: 0.2 }
-          : { market: 0.7, cost: 0.3 },
-        exchangeRate: 1.0, // USD
-        propertySnapshot: {
-          type: property.type,
-          landArea: property.landArea,
-          builtArea: property.builtArea,
-          yearBuilt: property.yearBuilt,
-          conservationState: property.conservationState,
-          structureType: property.structureType,
-        },
-      };
 
       // ========== GENERATE VALUE JUSTIFICATION ==========
+      const comps = valuation.market.comparables;
+      const costD = valuation.cost;
+      const dep = costD.depreciation;
+      const pct = (n: number) => `${n.toFixed(3)}`;
       const justificationPrompt = `You are a professional real estate appraiser writing for a bank valuation report in Ecuador (complying with Superintendencia de Bancos regulations).
 
 Propiedad: ${property.address}, ${property.city}
@@ -610,104 +420,85 @@ Año de Construcción: ${property.yearBuilt || "N/A"}
 Estado de Conservación: ${property.conservationState || "No especificado"}
 
 RESULTADOS DE LA VALORACIÓN (TODOS LOS VALORES REDONDEADOS AL DÓLAR):
-Valor de Mercado (Método de Homologación): $${Math.round(marketValue).toLocaleString("es-EC")}
-Valor de Costo (Método de Reposición): $${Math.round(costValue).toLocaleString("es-EC")}
-${incomeValue ? `Valor de Renta (Método de Capitalización): $${Math.round(incomeValue).toLocaleString("es-EC")}` : ""}
-${cadastralValue ? `Valor Catastral: $${Math.round(cadastralValue).toLocaleString("es-EC")}` : ""}
-Valor de Realización: $${Math.round(realizationValue).toLocaleString("es-EC")}
-Valor Final del Avalúo: $${Math.round(finalValue).toLocaleString("es-EC")}
+- Enfoque de Mercado (Homologación): ${usd(marketValue)} — peso ${input.weights.market} %
+- Enfoque de Costo (Reposición depreciada): ${usd(costValue)} — peso ${input.weights.cost} %
+- Enfoque de Renta (Capitalización directa): ${usd(incomeValue)} — peso ${input.weights.income} %
+${cadastralValue ? `- Valor Catastral: ${usd(cadastralValue)}` : ""}
+- Valor Final del Avalúo (promedio ponderado definido por el perito): ${usd(finalValue)}
+- Valor de Realización (${input.realizationPercent} % del valor de mercado): ${usd(realizationValue)}
 
-DESGLOSE DEL MÉTODO DE COSTO:
-- Valor del Terreno: $${Math.round(landValue).toLocaleString("es-EC")} (${property.landArea || 0} m² × $${Math.round(landValuePerM2)}/m²)
-- Costo de Construcción Base: $${Math.round(constructionCostBase).toLocaleString("es-EC")} (${property.builtArea || 0} m² × $${Math.round(constructionCostPerM2)}/m²)
-- Depreciación (${input.depreciationMethod}): -$${Math.round(depreciationAmount).toLocaleString("es-EC")} (${depreciationResult.depreciationPercent.toFixed(2)}%)
-  * Edad Cronológica: ${age} años
-  * Vida Útil Total: ${totalUsefulLife} años
-  * Vida Útil Remanente: ${depreciationResult.remainingUsefulLife.toFixed(2)} años
-- Costo de Construcción Depreciado: $${Math.round(constructionCost).toLocaleString("es-EC")}
+ENFOQUE DE MERCADO — HOMOLOGACIÓN (${valuation.market.count} comparables incluidos):
 ${
-  additionalWorksResult.totalDepreciatedValue > 0
-    ? `- Obras Adicionales: $${Math.round(additionalWorksResult.totalDepreciatedValue).toLocaleString("es-EC")}
-  Detalle: ${additionalWorksResult.works.map((w) => `${w.name} ($${Math.round(w.depreciatedValue).toLocaleString("es-EC")})`).join(", ")}`
+  comps.length
+    ? comps
+        .map(
+          (c, i) => `Comparable ${i + 1}${c.included === false ? " (EXCLUIDO del cálculo)" : ""}: ${c.address}
+  Precio ${usd(c.price)}, ${c.area} m², ${usd(c.pricePerM2)}/m²
+  Factores: negociación ${pct(c.negotiationFactor)}, ubicación ${pct(c.locationAdjustment)}, superficie ${pct(c.sizeAdjustment)}, edad ${pct(c.ageAdjustment)}, calidad ${pct(c.qualityAdjustment)}, otros ${pct(c.otherAdjustment)} → factor total ${pct(c.totalFactor)}
+  Precio homologado: ${usd(c.homologatedPricePerM2)}/m²`,
+        )
+        .join("\n")
+    : "No se registraron comparables."
+}
+${
+  valuation.market.count
+    ? `Media homologada: ${usd(valuation.market.meanPricePerM2)}/m²; mediana ${usd(valuation.market.medianPricePerM2)}/m²; coeficiente de variación ${((valuation.market.coefficientOfVariation ?? 0) * 100).toFixed(1)} %.
+Valor indicado = media × ${valuation.subjectArea ?? "N/A"} m² (${property.type === "LAND" ? "área de terreno" : "área construida"}) = ${usd(marketValue)}.`
     : ""
 }
 
-${
-  property.comparables.length > 0
-    ? `ANÁLISIS DE PROPIEDADES COMPARABLES (${property.comparables.length} propiedades):
-${property.comparables
-  .map(
-    (c, i) => `
-Comparable ${i + 1}:
-- Ubicación: ${c.address}
-- Distancia: ${c.distance.toFixed(0)} metros
-- Precio de Lista: $${Math.round(c.price).toLocaleString("es-EC")}
-- Precio por m²: $${Math.round(c.pricePerM2).toLocaleString("es-EC")}
-- Área: ${c.area} m²
-- Dormitorios: ${c.bedrooms || "N/A"}, Baños: ${c.bathrooms || "N/A"}
-- Año de Construcción: ${c.yearBuilt || "N/A"}
-- Ajustes Aplicados:
-  * Ubicación: ${(c.locationAdjustment * 100).toFixed(0)}%
-  * Tamaño: ${(c.sizeAdjustment * 100).toFixed(0)}%
-  * Edad: ${(c.ageAdjustment * 100).toFixed(0)}%
-  * Calidad: ${(c.qualityAdjustment * 100).toFixed(0)}%
-- Precio Ajustado: $${Math.round(c.adjustedPrice).toLocaleString("es-EC")}
-`,
-  )
-  .join("\n")}
-
-Precio Ajustado Promedio: $${Math.round(avgComparablePrice).toLocaleString("es-EC")}
-Rango de Precios: $${Math.round(Math.min(...property.comparables.map((c) => c.adjustedPrice))).toLocaleString("es-EC")} - $${Math.round(Math.max(...property.comparables.map((c) => c.adjustedPrice))).toLocaleString("es-EC")}
-`
-    : "CONDICIÓN LIMITANTE: Datos limitados de comparables disponibles en el mercado local."
-}
+ENFOQUE DE COSTO:
+- Terreno: ${property.landArea || 0} m² × ${usd(valuation.landRate?.valuePerM2)}/m² = ${usd(costD.landValue)} (fuente: ${valuation.landRate ? `${valuation.landRate.label}; ${valuation.landRate.source}` : "no aplicada"})
+- Construcción nueva: ${property.builtArea || 0} m² × ${usd(valuation.constructionRate?.valuePerM2)}/m² = ${usd(costD.replacementCostNew)} (calidad ${input.constructionQuality ? QUALITY_LABELS[input.constructionQuality] : "no indicada"}; fuente: ${valuation.constructionRate ? `${valuation.constructionRate.label}; ${valuation.constructionRate.source}` : "no aplicada"})
+- Depreciación (${input.depreciationMethod}): ${dep ? `${dep.depreciationPercent.toFixed(2)} %` : "N/A"} = -${usd(costD.depreciationAmount)}; edad ${valuation.chronologicalAge} años, vida útil ${valuation.totalUsefulLife} años, valor residual ${input.residualValuePercent} %
+- Obras adicionales depreciadas: ${usd(costD.additionalWorksValue)}
+- Total enfoque de costo: ${usd(costValue)}
 
 ${
-  incomeValue
-    ? `ANÁLISIS DE CAPITALIZACIÓN DE RENTAS:
-- Renta Mensual Estimada: $${Math.round(estimatedMonthlyRent || 0).toLocaleString("es-EC")}
-- Ingreso Bruto Anual: $${Math.round(annualGrossIncome || 0).toLocaleString("es-EC")}
-- Gastos Operativos (${input.operatingExpensesPercent || 25}%): -$${Math.round(operatingExpenses || 0).toLocaleString("es-EC")}
-- Ingreso Neto Anual: $${Math.round(annualNetIncome || 0).toLocaleString("es-EC")}
-- Tasa de Capitalización: ${capitalizationRate}%
-- Valor por Capitalización: $${Math.round(incomeValue).toLocaleString("es-EC")}
-`
-    : ""
+  valuation.income
+    ? `ENFOQUE DE RENTA:
+- Renta mensual: ${usd(input.income!.monthlyRent)}; ingreso bruto potencial anual ${usd(valuation.income.potentialGrossIncome)}
+- Vacancia y morosidad ${input.income!.vacancyPercent} %: -${usd(valuation.income.vacancyLoss)}
+- Gastos operativos ${input.income!.operatingExpensesPercent} %: -${usd(valuation.income.operatingExpenses)}
+- Ingreso neto operativo: ${usd(valuation.income.netOperatingIncome)}; tasa de capitalización ${input.income!.capitalizationRate} %
+- Valor por capitalización: ${usd(valuation.income.value)}`
+    : "ENFOQUE DE RENTA: no aplicado."
 }
+
+JUSTIFICACIÓN DE LA CONCILIACIÓN ESCRITA POR EL PERITO (es su criterio profesional: desarróllala, no la contradigas ni cambies los pesos):
+"""${input.reconciliationNotes}"""
+
+ADVERTENCIAS DEL CÁLCULO (decláralas como CONDICIÓN LIMITANTE cuando corresponda):
+${valuation.warnings.length ? valuation.warnings.map((w) => `- ${w}`).join("\n") : "- Ninguna"}
 
 INSTRUCCIONES:
-Escribe una justificación comprehensiva de 3-4 párrafos explicando:
-1. Análisis de las propiedades comparables y cómo apoyan el valor de mercado
-2. Discusión de los ajustes realizados a los comparables y su justificación
-3. Cómo el método de costo valida o contrasta con el enfoque de mercado
-4. Explicación del método de depreciación usado (${input.depreciationMethod}) y su aplicación
-${incomeValue ? "5. Análisis del enfoque de capitalización de rentas y su relevancia\n6. " : "5. "}Por qué el valor final fue determinado usando la ponderación específica (${incomeValue ? "50% mercado, 30% costo, 20% renta" : "70% mercado, 30% costo"})
-${incomeValue ? "7. " : "6. "}Factores clave que impulsan el valor y factores que afectan el valor de la propiedad
-${incomeValue ? "8. " : "7. "}Condiciones actuales del mercado, tendencias y demanda en el área
-${incomeValue ? "9. " : "8. "}Factores de riesgo y su impacto en la valoración final
-${incomeValue ? "10. " : "9. "}Nivel de confianza en el avalúo y cualquier limitación
-${incomeValue ? "11. " : "10. "}Conclusión final apoyando el valor tasado
+Escribe una justificación de 4-6 párrafos que explique:
+1. El análisis de los comparables, los factores de homologación aplicados y la dispersión de la muestra.
+2. El enfoque de costo: fuentes de los valores unitarios, depreciación y obras adicionales.
+3. ${valuation.income ? "El enfoque de renta y la razonabilidad de la tasa de capitalización." : "Por qué no se aplicó el enfoque de renta."}
+4. La conciliación: por qué el perito asignó esos pesos, basándote en su justificación.
+5. El valor de realización y los factores de riesgo que afectan la liquidez.
+6. Nivel de confianza y condiciones limitantes.
 
 IMPORTANTE - CUMPLIMIENTO ESTRICTO SBS (Anexo 1, Sección 3.2.5 y Numeral 3.5.6):
-- Sé analítico, basado en datos y específico al referenciar las propiedades comparables y los cálculos.
-- DECLARA EXPLÍCITAMENTE cualquier suposición o condición limitante utilizada en la valoración.
-- Usa frases como: "SUPUESTO: Se asume que...", "CONDICIÓN LIMITANTE: Este avalúo no considera..."
-- Todos los valores monetarios mencionados en el texto deben estar REDONDEADOS AL DÓLAR MÁS CERCANO, SIN CENTAVOS.
-- Ejemplo correcto: "el valor de mercado de $125,000 se determinó..."
-- Ejemplo incorrecto: "el valor de mercado de $125,450.75 se determinó..."
-- Menciona explícitamente cualquier limitación en los datos disponibles y cómo esto afecta la confiabilidad del avalúo.
-- Si no se proporcionaron comparables suficientes (menos de 3), declara: "CONDICIÓN LIMITANTE: El análisis de mercado se basa en [número] comparables, menos del mínimo recomendado de 3-5 propiedades similares."
-- Cumple estrictamente con las normativas de la Superintendencia de Bancos y Seguros (SBS) de Ecuador.
+- Usa ÚNICAMENTE las cifras dadas arriba; NO inventes ni recalcules valores.
+- Todos los valores monetarios deben estar REDONDEADOS AL DÓLAR, SIN CENTAVOS.
+- Usa "SUPUESTO:" y "CONDICIÓN LIMITANTE:" para declarar supuestos y limitaciones.
 
 Escribe en español, tono profesional, adecuado para documentación bancaria.`;
 
-      const { text: valueJustification } = await generateText({
-        model: google("gemini-3.5-flash"),
-        prompt: justificationPrompt,
-      });
+      // Las tres redacciones son independientes entre sí: se piden en paralelo.
+      const [
+        { text: environmentDescription },
+        { text: technicalDescription },
+        { text: valueJustification },
+      ] = await Promise.all([
+        generateText({ model: reportModel, prompt: environmentPrompt }),
+        generateText({ model: reportModel, prompt: technicalPrompt }),
+        generateText({ model: reportModel, prompt: justificationPrompt }),
+      ]);
 
-      // Generate document hash
-      const reportData = {
+      const documentHash = computeDocumentHash({
         propertyId: property.id,
         marketValue,
         costValue,
@@ -719,38 +510,43 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
         technicalDescription,
         valueJustification,
         parametersSnapshot,
-      };
-      const documentHash = crypto
-        .createHash("sha256")
-        .update(JSON.stringify(reportData))
-        .digest("hex");
+      });
 
       // Update report
       const updatedReport = await db.valuationReport.update({
         where: { id: report.id },
         data: {
           status: "DRAFT",
-          valuationObject:
-            property.valuationRequest?.valuationObject || undefined,
+          valuationObject: toValuationObject(
+            property.valuationRequest?.valuationObject,
+          ),
           marketValue,
           costValue,
           incomeValue,
           cadastralValue,
           realizationValue,
           finalValue,
-          landValue,
-          constructionCost,
-          additionalWorksCost: additionalWorksResult.totalDepreciatedValue,
-          depreciationAmount,
+          marketWeight: input.weights.market,
+          costWeight: input.weights.cost,
+          incomeWeight: input.weights.income,
+          realizationPercent: input.realizationPercent,
+          reconciliationNotes: input.reconciliationNotes,
+          constructionQuality: input.constructionQuality,
+          landValue: costD.landValue,
+          constructionCost: costD.constructionValue,
+          additionalWorksCost: costD.additionalWorksValue,
+          depreciationAmount: costD.depreciationAmount,
           depreciationMethod: input.depreciationMethod,
-          totalUsefulLife,
-          remainingUsefulLife: depreciationResult.remainingUsefulLife,
-          chronologicalAge: age,
-          estimatedMonthlyRent,
-          annualGrossIncome,
-          operatingExpenses,
-          annualNetIncome,
-          capitalizationRate,
+          totalUsefulLife: valuation.totalUsefulLife,
+          remainingUsefulLife: dep
+            ? Math.round(dep.remainingUsefulLife)
+            : null,
+          chronologicalAge: valuation.chronologicalAge,
+          estimatedMonthlyRent: input.income?.monthlyRent,
+          annualGrossIncome: valuation.income?.potentialGrossIncome,
+          operatingExpenses: valuation.income?.operatingExpenses,
+          annualNetIncome: valuation.income?.netOperatingIncome,
+          capitalizationRate: input.income?.capitalizationRate,
           parametersSnapshot,
           environmentDescription,
           technicalDescription,
@@ -771,8 +567,12 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
           reportId: report.id,
           metadata: JSON.stringify({
             finalValue,
+            weights: input.weights,
             depreciationMethod: input.depreciationMethod,
-            additionalWorksCount: additionalWorksResult.works.length,
+            comparablesUsed: valuation.market.count,
+            version: report.version,
+            previousVersionId: report.previousVersionId,
+            templateId: report.templateId,
           }),
         },
       });
@@ -780,11 +580,19 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
       return updatedReport;
     } catch (error) {
       console.error("🚨 ERROR FATAL AL GENERAR REPORTE CON IA:", error);
-      // Update report status to failed
-      await db.valuationReport.update({
-        where: { id: report.id },
+      // Antes el informe quedaba como DRAFT vacío y parecía válido. Se elimina
+      // el registro incompleto y se deja constancia en la bitácora.
+      await db.valuationReport.delete({ where: { id: report.id } });
+      await db.auditLog.create({
         data: {
-          status: "DRAFT",
+          userId,
+          action: "REPORT_GENERATION_FAILED",
+          entity: "ValuationReport",
+          entityId: report.id,
+          propertyId: input.propertyId,
+          metadata: JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          }),
         },
       });
 
@@ -795,15 +603,14 @@ Escribe en español, tono profesional, adecuado para documentación bancaria.`;
     }
   });
 
-export const getReport = baseProcedure
+export const getReport = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       reportId: z.number(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const report = await db.valuationReport.findUnique({
       where: { id: input.reportId },
@@ -833,23 +640,18 @@ export const getReport = baseProcedure
     }
 
     // Verify access
-    if (report.userId !== userId) {
-      const user = await db.user.findUnique({ where: { id: userId } });
-      if (user?.role !== "ADMIN" && user?.role !== "SUPERVISOR") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Access denied",
-        });
-      }
+    if (report.userId !== userId && !isReviewer(ctx.user)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
     }
+
+    report.property.photos = await withSignedPhotoUrls(report.property.photos);
 
     return report;
   });
 
-export const getReports = baseProcedure
+export const getReports = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       status: z
         .enum([
           "GENERATING",
@@ -863,13 +665,13 @@ export const getReports = baseProcedure
       offset: z.number().default(0),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
-    const where: any = { userId };
-    if (input.status) {
-      where.status = input.status;
-    }
+    const where: Prisma.ValuationReportWhereInput = {
+      userId,
+      ...(input.status ? { status: input.status } : {}),
+    };
 
     const [reports, total] = await Promise.all([
       db.valuationReport.findMany({
@@ -895,61 +697,477 @@ export const getReports = baseProcedure
   });
 
 // 🚨 NUEVA FUNCIÓN PARA EL FLUJO DE APROBACIÓN
-export const updateReportStatus = baseProcedure
+const narrativeText = z.string().trim().min(50, "Cada texto debe tener al menos 50 caracteres.").max(20000);
+
+/**
+ * El perito corrige los textos que redactó la IA antes de enviarlos a
+ * revisión. Solo el autor, y solo en borrador o rechazado. Se recalcula el
+ * hash, se descarta el PDF de trabajo anterior y se deja constancia.
+ */
+export const updateReportTexts = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       reportId: z.number(),
-      status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"]),
-      rejectionReason: z.string().optional().nullable(),
+      environmentDescription: narrativeText,
+      technicalDescription: narrativeText,
+      valueJustification: narrativeText,
     }),
   )
-  .mutation(async ({ input }) => {
-    // 1. Validamos quién es el usuario
-    const userId = await getUserIdFromToken(input.token);
-
-    // 2. Actualizamos el estado del reporte y guardamos el comentario si fue rechazado
-    const updatedReport = await db.valuationReport.update({
-      where: { id: input.reportId },
-      data: {
-        status: input.status,
-        rejectionReason: input.rejectionReason,
-      },
-    });
-
-    // 3. Dejamos huella en la bitácora de auditoría (Audit Log)
-    await db.auditLog.create({
-      data: {
-        userId,
-        action: `REPORT_${input.status}`,
-        entity: "ValuationReport",
-        entityId: input.reportId,
-        reportId: input.reportId,
-        metadata: JSON.stringify({ reason: input.rejectionReason }),
-      },
-    });
-
-    return updatedReport;
-  });
-// 4. Bandeja de entrada para Supervisores y Administradores
-export const getPendingReviews = baseProcedure
-  .input(z.object({ token: z.string() }))
-  .query(async ({ input }) => {
-    // 1. Verificamos quién hace la petición
-    const userId = await getUserIdFromToken(input.token);
-    const currentUser = await db.user.findUnique({ where: { id: userId } });
-
-    // 2. Bloqueamos a los Peritos normales
-    if (currentUser?.role !== "ADMIN" && currentUser?.role !== "SUPERVISOR") {
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({ where: { id: input.reportId } });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
       throw new TRPCError({
         code: "FORBIDDEN",
-        message: "Acceso denegado. Solo Supervisores o Administradores.",
+        message: "Solo el perito autor puede editar los textos del informe.",
+      });
+    }
+    if (report.status !== "DRAFT" && report.status !== "REJECTED") {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Solo se pueden editar los textos de un informe en borrador o rechazado.",
       });
     }
 
-    // 3. Traemos TODOS los reportes pendientes de la empresa
+    const fields = ["environmentDescription", "technicalDescription", "valueJustification"] as const;
+    const changed = fields.filter((f) => (report[f] ?? "") !== input[f]);
+    if (!changed.length) return report;
+
+    const documentHash = computeDocumentHash({ ...report, ...input });
+    const now = new Date();
+    const result = await db.valuationReport.updateMany({
+      where: { id: report.id, status: report.status },
+      data: {
+        environmentDescription: input.environmentDescription,
+        technicalDescription: input.technicalDescription,
+        valueJustification: input.valueJustification,
+        documentHash,
+        textsEditedAt: now,
+        // La revisión declarada antes de esta edición deja de valer.
+        textsReviewedAt: null,
+        pdfKey: null,
+      },
+    });
+    if (result.count === 0) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "El informe cambió de estado mientras tanto. Recarga la página.",
+      });
+    }
+
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: "REPORT_TEXTS_EDITED",
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        changes: JSON.stringify(
+          Object.fromEntries(
+            changed.map((f) => [
+              f,
+              // Se conserva el texto anterior (p. ej. el original de la IA)
+              // como evidencia de lo que el perito corrigió.
+              { before: report[f] ?? "", afterLength: input[f].length },
+            ]),
+          ),
+        ),
+        metadata: JSON.stringify({ previousHash: report.documentHash, documentHash }),
+      },
+    });
+
+    return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+  });
+
+export const updateReportStatus = protectedProcedure
+  .input(
+    z.object({
+      reportId: z.number(),
+      status: z.enum(["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"]),
+      rejectionReason: z.string().max(5000).optional().nullable(),
+      /** Obligatorias al enviar a revisión. */
+      declarations: z
+        .object({ textsReviewed: z.boolean(), independence: z.boolean() })
+        .optional(),
+    }),
+  )
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: { id: true, userId: true, status: true, propertyId: true },
+    });
+
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+
+    const check = checkReportTransition({
+      actor: ctx.user,
+      authorId: report.userId,
+      from: report.status,
+      to: input.status,
+      rejectionReason: input.rejectionReason,
+    });
+    if (!check.ok) {
+      throw new TRPCError({ code: check.code, message: check.message });
+    }
+
+    if (input.status === "APPROVED") {
+      return approveAndSeal(report.id, ctx.user.id);
+    }
+    if (input.status === "PENDING_APPROVAL") {
+      const issues = submissionIssues(input.declarations);
+      if (issues.length) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: issues.join(" ") });
+      }
+      // Una revisión preparada sobre una versión que ya fue reemplazada quedó
+      // desactualizada: hay que generarla de nuevo sobre la vigente.
+      const full = await db.valuationReport.findUniqueOrThrow({
+        where: { id: report.id },
+        select: { version: true },
+      });
+      const newer = await db.valuationReport.findFirst({
+        where: {
+          propertyId: report.propertyId,
+          status: "APPROVED",
+          supersededAt: null,
+          version: { gte: full.version },
+          id: { not: report.id },
+        },
+        select: { id: true, version: true },
+      });
+      if (newer) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Este informe quedó desactualizado: ya se aprobó el informe N.º ${newer.id} (versión ${newer.version}). Genera una nueva versión a partir de él.`,
+        });
+      }
+    }
+
+    const now = new Date();
+    const data: Prisma.ValuationReportUpdateInput = { status: input.status };
+    if (input.status === "REJECTED") {
+      data.rejectedAt = now;
+      data.rejectionReason = input.rejectionReason!.trim();
+    } else if (input.status === "PENDING_APPROVAL") {
+      // Al reenviar se conserva el último motivo de rechazo como historial en
+      // la bitácora, pero se limpia del informe.
+      data.rejectionReason = null;
+      data.submittedAt = now;
+      data.textsReviewedAt = now;
+      data.independenceDeclaredAt = now;
+    }
+
+    // Actualización condicionada al estado leído para evitar carreras entre
+    // dos revisores que actúan a la vez.
+    const result = await db.valuationReport.updateMany({
+      where: { id: report.id, status: report.status },
+      data: data as Prisma.ValuationReportUpdateManyMutationInput,
+    });
+    if (result.count === 0) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "El informe cambió de estado mientras tanto. Recarga la página.",
+      });
+    }
+
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: `REPORT_${input.status}`,
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        changes: JSON.stringify({ from: report.status, to: input.status }),
+        metadata: JSON.stringify({
+          reason: input.rejectionReason ?? null,
+          declarations: input.status === "PENDING_APPROVAL" ? input.declarations : undefined,
+        }),
+      },
+    });
+
+    return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+  });
+/**
+ * Aprobación con sello: genera el PDF definitivo (con código de verificación y
+ * QR), lo guarda y registra su SHA-256. Si es una revisión, la versión
+ * anterior queda marcada como reemplazada. Todo o nada: si otro revisor actuó
+ * a la vez, se descarta el PDF generado.
+ */
+async function approveAndSeal(reportId: number, approverId: number) {
+  const report = await loadReportForPdf(reportId);
+  if (!report) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+  }
+  const approver = await db.user.findUniqueOrThrow({
+    where: { id: approverId },
+    select: { name: true, professionalTitle: true, professionalRegistry: true },
+  });
+
+  // Otra revisión de la misma propiedad pudo aprobarse mientras tanto.
+  const newer = await db.valuationReport.findFirst({
+    where: {
+      propertyId: report.propertyId,
+      status: "APPROVED",
+      supersededAt: null,
+      version: { gte: report.version },
+      id: { not: report.id },
+    },
+    select: { id: true, version: true },
+  });
+  if (newer) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: `Ya se aprobó el informe N.º ${newer.id} (versión ${newer.version}) para esta propiedad. Genera una nueva revisión a partir de él.`,
+    });
+  }
+
+  const approvedAt = new Date();
+  const validityMonths =
+    (report.templateSnapshot as { validityMonths?: number } | null)?.validityMonths ??
+    DEFAULT_VALIDITY_MONTHS;
+  const validUntil = computeValidUntil(approvedAt, validityMonths);
+  const verificationCode = generateVerificationCode();
+  const approverName = [approver.professionalTitle, approver.name]
+    .filter(Boolean)
+    .join(" ")
+    .concat(approver.professionalRegistry ? ` (Reg. ${approver.professionalRegistry})` : "");
+
+  let pdf: Buffer;
+  try {
+    pdf = await renderReportPdf(
+      { ...report, status: "APPROVED", approvedAt, validUntil },
+      {
+        verificationCode,
+        verifyUrl: verifyUrl(env.BASE_URL, verificationCode),
+        approverName,
+        approvedAt,
+      },
+    );
+  } catch (error) {
+    console.error("Error generando el PDF sellado:", error);
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "No se pudo generar el PDF definitivo; el informe sigue pendiente.",
+    });
+  }
+  const sealedPdfHash = sha256Hex(pdf);
+  const sealedPdfKey = `reports/report-${report.id}-v${report.version}-sealed-${verificationCode}.pdf`;
+  await putObject(sealedPdfKey, pdf, "application/pdf");
+
+  try {
+    await db.$transaction(async (tx) => {
+      const result = await tx.valuationReport.updateMany({
+        where: { id: report.id, status: "PENDING_APPROVAL" },
+        data: {
+          status: "APPROVED",
+          approvedAt,
+          approvedBy: approverId,
+          validUntil,
+          rejectedAt: null,
+          rejectionReason: null,
+          verificationCode,
+          sealedPdfKey,
+          sealedPdfHash,
+        },
+      });
+      if (result.count === 0) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "El informe cambió de estado mientras tanto. Recarga la página.",
+        });
+      }
+      if (report.previousVersionId) {
+        await tx.valuationReport.updateMany({
+          where: { id: report.previousVersionId, supersededAt: null },
+          data: { supersededAt: approvedAt },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: approverId,
+          action: "REPORT_APPROVED",
+          entity: "ValuationReport",
+          entityId: report.id,
+          reportId: report.id,
+          propertyId: report.propertyId,
+          changes: JSON.stringify({ from: "PENDING_APPROVAL", to: "APPROVED" }),
+          metadata: JSON.stringify({
+            verificationCode,
+            sealedPdfHash,
+            version: report.version,
+            supersedes: report.previousVersionId,
+          }),
+        },
+      });
+    });
+  } catch (error) {
+    await deleteObject(sealedPdfKey).catch(() => undefined);
+    throw error;
+  }
+
+  return db.valuationReport.findUniqueOrThrow({ where: { id: report.id } });
+}
+
+/** URL para subir el PDF sellado ya firmado electrónicamente (FirmaEC u otra). */
+export const requestSignedPdfUpload = protectedProcedure
+  .input(z.object({ reportId: z.number() }))
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: { id: true, userId: true, status: true, sealedPdfKey: true },
+    });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Solo el perito autor puede subir el informe firmado.",
+      });
+    }
+    if (report.status !== "APPROVED" || !report.sealedPdfKey) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Solo se firma un informe aprobado (descarga primero el PDF sellado).",
+      });
+    }
+    const objectKey = `reports/report-${report.id}-signed-${Date.now()}.pdf`;
+    return {
+      objectKey,
+      uploadUrl: await signedUploadUrl(objectKey, "application/pdf"),
+    };
+  });
+
+const MAX_SIGNED_PDF_BYTES = 40 * 1024 * 1024;
+
+export const confirmSignedPdf = protectedProcedure
+  .input(z.object({ reportId: z.number(), objectKey: z.string() }))
+  .mutation(async ({ input, ctx }) => {
+    const report = await db.valuationReport.findUnique({
+      where: { id: input.reportId },
+      select: {
+        id: true,
+        userId: true,
+        status: true,
+        propertyId: true,
+        sealedPdfKey: true,
+        sealedPdfHash: true,
+      },
+    });
+    if (!report) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Report not found" });
+    }
+    if (report.userId !== ctx.user.id) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Solo el perito autor puede subir el informe firmado.",
+      });
+    }
+    if (report.status !== "APPROVED" || !report.sealedPdfKey) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "El informe no está aprobado." });
+    }
+    if (
+      !input.objectKey.startsWith(`reports/report-${report.id}-signed-`) ||
+      !input.objectKey.endsWith(".pdf") ||
+      input.objectKey.includes("..")
+    ) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Clave de archivo inválida" });
+    }
+
+    const reject = async (message: string) => {
+      await deleteObject(input.objectKey).catch(() => undefined);
+      throw new TRPCError({ code: "BAD_REQUEST", message });
+    };
+
+    let signed: Buffer;
+    try {
+      signed = await getObjectBuffer(input.objectKey);
+    } catch {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "No se encontró el archivo subido.",
+      });
+    }
+    if (signed.length > MAX_SIGNED_PDF_BYTES) {
+      return reject("El archivo supera el tamaño máximo (40 MB).");
+    }
+    const sealed = await getObjectBuffer(report.sealedPdfKey);
+    if (sha256Hex(sealed) !== report.sealedPdfHash) {
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "El documento sellado almacenado no coincide con su hash registrado.",
+      });
+    }
+    const check = checkSignedPdf(sealed, signed);
+    if (!check.ok) return reject(check.reason);
+
+    const signedPdfHash = sha256Hex(signed);
+    const signedAt = new Date();
+    await db.valuationReport.update({
+      where: { id: report.id },
+      data: {
+        signedPdfKey: input.objectKey,
+        signedPdfHash,
+        signedAt,
+        signedById: ctx.user.id,
+      },
+    });
+    await db.auditLog.create({
+      data: {
+        userId: ctx.user.id,
+        action: "REPORT_SIGNED_PDF_UPLOADED",
+        entity: "ValuationReport",
+        entityId: report.id,
+        reportId: report.id,
+        propertyId: report.propertyId,
+        metadata: JSON.stringify({ signedPdfHash, bytes: signed.length }),
+      },
+    });
+    return { signedPdfHash, signedAt };
+  });
+
+/** Historial de versiones de los informes de una propiedad. */
+export const getReportVersions = protectedProcedure
+  .input(z.object({ propertyId: z.number() }))
+  .query(async ({ input, ctx }) => {
+    const property = await db.property.findUnique({
+      where: { id: input.propertyId },
+      select: { userId: true },
+    });
+    if (!property || (property.userId !== ctx.user.id && !isReviewer(ctx.user))) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
+    }
     return db.valuationReport.findMany({
-      where: { status: "PENDING_APPROVAL" },
+      where: { propertyId: input.propertyId },
+      orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        version: true,
+        status: true,
+        finalValue: true,
+        createdAt: true,
+        approvedAt: true,
+        supersededAt: true,
+        revisionReason: true,
+        verificationCode: true,
+        signedAt: true,
+        previousVersionId: true,
+        template: { select: { name: true } },
+      },
+    });
+  });
+
+// 4. Bandeja de entrada para Supervisores y Administradores
+export const getPendingReviews = roleProcedure("ADMIN", "SUPERVISOR")
+  .query(async ({ ctx }) => {
+    // Pendientes de toda la empresa, excepto los propios (no se auto-aprueban).
+    return db.valuationReport.findMany({
+      where: { status: "PENDING_APPROVAL", userId: { not: ctx.user.id } },
       include: {
         property: {
           select: {
@@ -967,6 +1185,7 @@ export const getPendingReviews = baseProcedure
           },
         },
       },
-      orderBy: { updatedAt: "asc" }, // Los más antiguos primero (First In, First Out)
+      // Los más antiguos primero, según la fecha de envío a revisión.
+      orderBy: [{ submittedAt: { sort: "asc", nulls: "first" } }, { updatedAt: "asc" }],
     });
   });

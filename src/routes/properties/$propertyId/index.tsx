@@ -4,6 +4,7 @@ import { useAuthStore } from "~/stores/auth-store";
 import { useTRPC } from "~/trpc/react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
+  CalendarPlus,
   Home,
   MapPin,
   FileText,
@@ -19,11 +20,17 @@ import {
   XCircle, // Ícono para Rechazar
   MessageSquare, // Ícono para el Modal de comentarios
   AlertTriangle, // Ícono para alerta de rechazo
+  BarChart3,
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
 import toast from "react-hot-toast";
 import { PhotoGallery } from "~/components/PhotoGallery";
-import { PropertyForm } from "~/components/PropertyForm";
+import { PropertyForm, type PropertyFormData } from "~/components/PropertyForm";
+import { ComparablesManager } from "~/components/ComparablesManager";
+import { GenerateReportModal } from "~/components/GenerateReportModal";
+import { ReportDocumentPanel } from "~/components/ReportDocumentPanel";
+import { ReportTextsEditor } from "~/components/ReportTextsEditor";
+import { SubmitForReviewModal } from "~/components/SubmitForReviewModal";
 
 export const Route = createFileRoute("/properties/$propertyId/")({
   component: PropertyDetailPage,
@@ -32,41 +39,28 @@ export const Route = createFileRoute("/properties/$propertyId/")({
 function PropertyDetailPage() {
   const { propertyId } = Route.useParams();
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
-  const [activeTab, setActiveTab] = useState<"details" | "photos" | "report">(
-    "details",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "details" | "photos" | "comparables" | "report"
+  >("details");
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showForm, setShowForm] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
 
   // Estados para la ventana de rechazo
   const [showRejectModal, setShowRejectModal] = useState(false);
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [rejectComment, setRejectComment] = useState("");
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate]);
 
   const propertyQuery = useQuery(
     trpc.getProperty.queryOptions({
-      token: token!,
       propertyId: parseInt(propertyId),
-    }),
-  );
-
-  const generateReportMutation = useMutation(
-    trpc.generateReport.mutationOptions({
-      onSuccess: () => {
-        toast.success("¡Reporte generado exitosamente!");
-        propertyQuery.refetch();
-        setActiveTab("report");
-      },
-      onError: (error: any) => {
-        toast.error(error.message || "Error al generar el reporte");
-      },
     }),
   );
 
@@ -74,10 +68,10 @@ function PropertyDetailPage() {
     trpc.updateProperty.mutationOptions({
       onSuccess: () => {
         toast.success("Propiedad actualizada exitosamente");
-        propertyQuery.refetch();
+        void propertyQuery.refetch();
         setShowForm(false);
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al actualizar la propiedad");
       },
     }),
@@ -88,68 +82,39 @@ function PropertyDetailPage() {
     trpc.updateReportStatus.mutationOptions({
       onSuccess: () => {
         toast.success("Estado del reporte actualizado");
-        propertyQuery.refetch();
+        void propertyQuery.refetch();
         setShowRejectModal(false);
+        setShowSubmitModal(false);
         setRejectComment("");
       },
-      onError: (error: any) => {
+      onError: (error) => {
         toast.error(error.message || "Error al actualizar el reporte");
-      },
-    }),
-  );
-
-  const generatePDFMutation = useMutation(
-    trpc.generatePDF.mutationOptions({
-      onSuccess: async (data) => {
-        const toastId = toast.loading("Descargando archivo a su equipo...");
-
-        try {
-          const response = await fetch(data.pdfUrl);
-          const blob = await response.blob();
-          const localUrl = window.URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = localUrl;
-          const propertyName =
-            property?.address?.substring(0, 15).replace(/\s+/g, "_") ||
-            "Propiedad";
-          link.download = `Avaluo_${propertyName}_${new Date().getTime()}.pdf`;
-
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.URL.revokeObjectURL(localUrl);
-
-          toast.success("¡Descarga completada con éxito!", { id: toastId });
-        } catch (error) {
-          window.open(data.pdfUrl, "_blank");
-          toast.success("¡PDF generado! (Se abrió en una pestaña nueva)", {
-            id: toastId,
-          });
-        }
-
-        propertyQuery.refetch();
-      },
-      onError: (error: any) => {
-        toast.error(error.message || "Error al generar el PDF");
       },
     }),
   );
 
   const property = propertyQuery.data;
   const report = property?.valuationReports?.[0];
+  // Segregación de funciones: el autor envía a revisión; un supervisor o
+  // administrador distinto del autor aprueba o rechaza (el servidor también
+  // lo valida).
+  const isReportAuthor = !!report && report.userId === user?.id;
+  const canReview =
+    !!report &&
+    !isReportAuthor &&
+    (user?.role === "ADMIN" || user?.role === "SUPERVISOR");
 
   const handleGenerateReport = () => {
     if (!property) return;
-    toast.loading("Generando reporte con IA...", { duration: 2000 });
-    generateReportMutation.mutate({ token: token!, propertyId: property.id });
+    setShowGenerateModal(true);
   };
 
-  const handleUpdateProperty = (data: any) => {
+  const handleUpdateProperty = (data: PropertyFormData) => {
     if (!property) return;
     updatePropertyMutation.mutate({
-      token: token!,
       propertyId: property.id,
       ...data,
+      inspectionDate: data.inspectionDate ? new Date(data.inspectionDate) : undefined,
     });
   };
 
@@ -161,79 +126,36 @@ function PropertyDetailPage() {
       )
     ) {
       updatePropertyMutation.mutate({
-        token: token!,
         propertyId: property.id,
         status: "COMPLETED",
       });
     }
   };
 
-  const handleDownloadPDF = () => {
-    if (!report) return;
-
-    if (report.pdfUrl) {
-      const triggerDownload = async () => {
-        setIsDownloading(true);
-        const toastId = toast.loading("Descargando archivo a su equipo...");
-        try {
-          const response = await fetch(report.pdfUrl!);
-          const blob = await response.blob();
-          const localUrl = window.URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = localUrl;
-          const propertyName =
-            property?.address?.substring(0, 15).replace(/\s+/g, "_") ||
-            "Propiedad";
-          link.download = `Avaluo_${propertyName}_${new Date().getTime()}.pdf`;
-
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.URL.revokeObjectURL(localUrl);
-          toast.success("¡Descarga completada con éxito!", { id: toastId });
-        } catch (error) {
-          window.open(report.pdfUrl!, "_blank");
-          toast.success("¡PDF descargado! (Se abrió en una pestaña nueva)", {
-            id: toastId,
-          });
-        } finally {
-          setIsDownloading(false);
-        }
-      };
-      triggerDownload();
-      return;
-    }
-
-    toast.loading("Generando PDF profesional...", { duration: 2000 });
-    generatePDFMutation.mutate({ token: token!, reportId: report.id });
-  };
-
   // FUNCIONES DEL FLUJO DE APROBACIÓN
   const handleSendToReview = () => {
     if (!report) return;
-    if (
-      window.confirm(
-        "¿Estás seguro de enviar este reporte a revisión? El supervisor será notificado.",
-      )
-    ) {
-      updateReportStatusMutation.mutate({
-        token: token!,
-        reportId: report.id,
-        status: "PENDING_APPROVAL",
-        rejectionReason: null,
-      });
-    }
+    setShowSubmitModal(true);
+  };
+
+  const submitForReview = (declarations: { textsReviewed: boolean; independence: boolean }) => {
+    if (!report) return;
+    updateReportStatusMutation.mutate({
+      reportId: report.id,
+      status: "PENDING_APPROVAL",
+      rejectionReason: null,
+      declarations,
+    });
   };
 
   const handleApproveReport = () => {
     if (!report) return;
     if (
       window.confirm(
-        "¿Aprobar este reporte definitivamente? Quedará sellado y listo para el cliente.",
+        "¿Aprobar este informe? Se emitirá el PDF definitivo con código de verificación y ya no podrá modificarse; las correcciones posteriores requerirán una nueva versión.",
       )
     ) {
       updateReportStatusMutation.mutate({
-        token: token!,
         reportId: report.id,
         status: "APPROVED",
       });
@@ -247,7 +169,6 @@ function PropertyDetailPage() {
       return;
     }
     updateReportStatusMutation.mutate({
-      token: token!,
       reportId: report.id,
       status: "REJECTED",
       rejectionReason: rejectComment,
@@ -319,7 +240,7 @@ function PropertyDetailPage() {
         {/* Header */}
         <div className="mb-8">
           <button
-            onClick={() => navigate({ to: "/properties" })}
+            onClick={() => void navigate({ to: "/properties" })}
             className="mb-4 inline-flex items-center font-semibold text-blue-600 hover:text-blue-700"
           >
             ← Volver a Propiedades
@@ -342,6 +263,18 @@ function PropertyDetailPage() {
               )}
             </div>
             <div className="flex items-center space-x-3">
+              {!showForm && (
+                <button
+                  onClick={() =>
+                    void navigate({ to: "/agenda", search: { schedule: property.id } })
+                  }
+                  className="flex items-center space-x-2 rounded-lg border-2 border-gray-300 bg-white px-4 py-3 font-semibold text-gray-700 transition-all hover:bg-gray-50"
+                  title="Agendar inspección"
+                >
+                  <CalendarPlus className="h-5 w-5" />
+                  <span>Agendar inspección</span>
+                </button>
+              )}
               {!showForm && (
                 <button
                   onClick={() => {
@@ -368,23 +301,32 @@ function PropertyDetailPage() {
                 </button>
               )}
 
+              {report &&
+                isReportAuthor &&
+                ["APPROVED", "REJECTED", "DRAFT"].includes(report.status) &&
+                !showForm && (
+                <button
+                  onClick={handleGenerateReport}
+                  className="flex items-center space-x-2 rounded-lg border-2 border-purple-600 px-6 py-3 font-semibold text-purple-700 transition-all hover:bg-purple-50"
+                >
+                  <Sparkles className="h-5 w-5" />
+                  <span>
+                    {report?.status === "APPROVED"
+                      ? "Nueva revisión del informe"
+                      : "Generar nueva versión"}
+                  </span>
+                </button>
+              )}
+
               {!report && property.status === "DRAFT" && !showForm && (
                 <button
                   onClick={handleGenerateReport}
-                  disabled={generateReportMutation.isPending}
                   className="flex transform items-center space-x-2 rounded-lg bg-gradient-to-r from-purple-600 to-pink-600 px-6 py-3 font-semibold text-white transition-all hover:scale-105 hover:from-purple-700 hover:to-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {generateReportMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      <span>Generando...</span>
-                    </>
-                  ) : (
-                    <>
+                  <>
                       <Sparkles className="h-5 w-5" />
-                      <span>Generar Reporte con IA</span>
+                      <span>Generar Informe</span>
                     </>
-                  )}
                 </button>
               )}
 
@@ -435,6 +377,20 @@ function PropertyDetailPage() {
             >
               <FileText className="h-4 w-4" />
               <span>Fotos ({property.photos.length})</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("comparables");
+                setShowForm(false);
+              }}
+              className={`flex items-center space-x-2 border-b-2 px-1 pb-4 font-semibold transition-colors ${
+                activeTab === "comparables"
+                  ? "border-blue-600 text-blue-600"
+                  : "border-transparent text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
+              <span>Comparables ({property.comparables.length})</span>
             </button>
             {report && (
               <button
@@ -508,7 +464,7 @@ function PropertyDetailPage() {
             <div className="space-y-6 lg:col-span-2">
               <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 <div className="flex h-64 items-center justify-center bg-gradient-to-br from-blue-500 to-purple-600">
-                  {property.photos.length > 0 ? (
+                  {property.photos[0] ? (
                     <img
                       src={property.photos[0].url}
                       alt={property.address}
@@ -646,8 +602,10 @@ function PropertyDetailPage() {
           <PhotoGallery
             propertyId={property.id}
             propertyStatus={property.status}
-            onPhotosChange={() => propertyQuery.refetch()}
+            onPhotosChange={() => void propertyQuery.refetch()}
           />
+        ) : activeTab === "comparables" ? (
+          <ComparablesManager propertyId={property.id} />
         ) : activeTab === "report" && report ? (
           <div className="space-y-6">
             {/* Flujo de Aprobación */}
@@ -689,8 +647,9 @@ function PropertyDetailPage() {
                 {/* Botones de Acción según el Estado */}
                 <div className="flex items-center space-x-3">
                   {/* Para el Perito: Enviar a Revisión */}
-                  {(report.status === "DRAFT" ||
-                    report.status === "REJECTED") && (
+                  {isReportAuthor &&
+                    (report.status === "DRAFT" ||
+                      report.status === "REJECTED") && (
                     <button
                       onClick={handleSendToReview}
                       disabled={updateReportStatusMutation.isPending}
@@ -702,7 +661,7 @@ function PropertyDetailPage() {
                   )}
 
                   {/* Para el Supervisor: Aprobar o Rechazar */}
-                  {report.status === "PENDING_APPROVAL" && (
+                  {canReview && report.status === "PENDING_APPROVAL" && (
                     <>
                       <button
                         onClick={handleApproveReport}
@@ -743,66 +702,37 @@ function PropertyDetailPage() {
               )}
             </div>
 
-            <div className="rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 p-8 text-white shadow-lg">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="mb-2 text-2xl font-bold">
-                    Documento del Reporte
-                  </h2>
-                  <p className="text-blue-100">
-                    Generado el{" "}
-                    {new Date(report.generatedAt!).toLocaleDateString("es-EC")}
-                  </p>
-                </div>
+            <ReportTextsEditor
+              report={{
+                ...report,
+                environmentDescription: report.environmentDescription ?? "",
+                technicalDescription: report.technicalDescription ?? "",
+                valueJustification: report.valueJustification ?? "",
+              }}
+              editable={
+                isReportAuthor &&
+                (report.status === "DRAFT" || report.status === "REJECTED")
+              }
+              onSaved={() => void propertyQuery.refetch()}
+            />
 
-                <div className="flex items-center space-x-4">
-                  {report.pdfUrl && (
-                    <button
-                      onClick={() => window.open(report.pdfUrl, "_blank")}
-                      className="flex items-center space-x-2 rounded-lg bg-white/20 px-6 py-3 font-semibold text-white transition-all hover:bg-white/30"
-                    >
-                      <Eye className="h-5 w-5" />
-                      <span>Ver PDF</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={handleDownloadPDF}
-                    disabled={generatePDFMutation.isPending || isDownloading}
-                    className="flex items-center space-x-2 rounded-lg bg-white px-6 py-3 font-semibold text-blue-600 transition-all hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-70"
-                  >
-                    {generatePDFMutation.isPending || isDownloading ? (
-                      <>
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                        <span>
-                          {isDownloading ? "Descargando..." : "Generando..."}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="h-5 w-5" />
-                        <span>
-                          {report.pdfUrl ? "Descargar PDF" : "Generar PDF"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {report.pdfUrl && (
-                <div className="mt-8 h-[700px] w-full overflow-hidden rounded-xl border border-white/20 bg-white shadow-2xl">
-                  <iframe
-                    src={`${report.pdfUrl}#toolbar=0`}
-                    className="h-full w-full border-0"
-                    title="Visor de Reporte PDF"
-                  />
-                </div>
-              )}
-            </div>
+            <ReportDocumentPanel
+              report={report}
+              propertyId={property.id}
+              isAuthor={isReportAuthor}
+              onChanged={() => void propertyQuery.refetch()}
+            />
           </div>
         ) : null}
       </div>
+
+      {showSubmitModal && (
+        <SubmitForReviewModal
+          onClose={() => setShowSubmitModal(false)}
+          onSubmit={submitForReview}
+          isPending={updateReportStatusMutation.isPending}
+        />
+      )}
 
       {/* Modal para Rechazar */}
       {showRejectModal && (
@@ -855,6 +785,18 @@ function PropertyDetailPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {showGenerateModal && (
+        <GenerateReportModal
+          propertyId={property.id}
+          onClose={() => setShowGenerateModal(false)}
+          onGenerated={() => {
+            setShowGenerateModal(false);
+            void propertyQuery.refetch();
+            setActiveTab("report");
+          }}
+        />
       )}
     </DashboardLayout>
   );

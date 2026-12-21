@@ -1,23 +1,10 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import type { Prisma } from "@prisma/client";
+import { protectedProcedure } from "../main";
 import { db } from "~/server/db";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
-
-// Helper to verify token and get userId
-async function getUserIdFromToken(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET);
-    const parsed = z.object({ userId: z.number() }).parse(verified);
-    return parsed.userId;
-  } catch (error) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Invalid or expired token",
-    });
-  }
-}
+import { withSignedPhotoUrls } from "~/server/storage";
+import { CONSENT_TEXT_VERSION } from "~/server/valuation/compliance";
 
 // 🚨 MAGIA APLICADA: Helper mejorado para procesar campos numéricos
 // Convierte strings vacíos a undefined (para evitar que Prisma guarde un 0 por error)
@@ -29,10 +16,94 @@ const optionalNumber = z.preprocess((val) => {
   return parsed;
 }, z.number().optional());
 
-export const createProperty = baseProcedure
+/**
+ * Campos normativos de la fase 4: certificado del Registro de la Propiedad,
+ * peligro sísmico NEC-15 y consentimiento LOPDP del titular de los datos.
+ */
+const complianceFields = {
+  registryCertificateNumber: z.string().trim().max(100).optional(),
+  registryCertificateDate: z.string().optional(),
+  registryOffice: z.string().trim().max(200).optional(),
+  liensDetails: z.string().trim().max(5000).optional(),
+  necSeismicZone: z.enum(["I", "II", "III", "IV", "V", "VI"]).or(z.literal("")).optional(),
+  necSoilType: z.enum(["A", "B", "C", "D", "E", "F"]).or(z.literal("")).optional(),
+  dataConsentGiven: z.boolean().optional(),
+  dataConsentBy: z.string().trim().max(200).optional(),
+  dataConsentMethod: z.enum(["WRITTEN", "DIGITAL", "BANK_FORM"]).or(z.literal("")).optional(),
+};
+
+type ComplianceInput = {
+  registryCertificateNumber?: string;
+  registryCertificateDate?: string;
+  registryOffice?: string;
+  liensDetails?: string;
+  necSeismicZone?: string;
+  necSoilType?: string;
+  dataConsentGiven?: boolean;
+  dataConsentBy?: string;
+  dataConsentMethod?: string;
+};
+
+const blankToNull = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
+
+function parseOptionalDate(v: string | undefined): Date | null | undefined {
+  if (v === undefined) return undefined;
+  if (!v.trim()) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: `Fecha inválida: ${v}` });
+  }
+  return d;
+}
+
+/** Campos del inmueble (solo los enviados, para no borrar en una edición parcial). */
+function propertyComplianceData(c: ComplianceInput) {
+  const data = {
+    registryCertificateNumber: blankToNull(c.registryCertificateNumber),
+    registryCertificateDate: parseOptionalDate(c.registryCertificateDate),
+    registryOffice: blankToNull(c.registryOffice),
+    liensDetails: blankToNull(c.liensDetails),
+    necSeismicZone: blankToNull(c.necSeismicZone),
+    necSoilType: blankToNull(c.necSoilType),
+  };
+  return Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+}
+
+/**
+ * Consentimiento: la fecha se fija al registrarlo por primera vez y se
+ * conserva en ediciones posteriores; retirarlo borra la constancia.
+ */
+function consentData(c: ComplianceInput, previouslyGiven: boolean, now = new Date()) {
+  if (c.dataConsentGiven === undefined) return {};
+  if (!c.dataConsentGiven) {
+    // El formulario siempre envía la casilla: sin consentimiento previo no
+    // hay nada que retirar (y no se crea una solicitud vacía).
+    if (!previouslyGiven) return {};
+    return {
+      dataConsentGiven: false,
+      dataConsentAt: null,
+      dataConsentBy: null,
+      dataConsentMethod: null,
+      dataConsentVersion: null,
+    };
+  }
+  if (!c.dataConsentBy?.trim()) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Indica quién otorgó el consentimiento para el tratamiento de datos personales.",
+    });
+  }
+  return {
+    dataConsentGiven: true,
+    dataConsentBy: c.dataConsentBy.trim(),
+    dataConsentMethod: c.dataConsentMethod || null,
+    ...(previouslyGiven ? {} : { dataConsentAt: now, dataConsentVersion: CONSENT_TEXT_VERSION }),
+  };
+}
+
+export const createProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       // Basic Information
       address: z.string(),
       city: z.string(),
@@ -276,13 +347,13 @@ export const createProperty = baseProcedure
       registrationNumber: z.string().optional(),
       hasLiens: z.boolean().optional(),
       hasEncumbrances: z.boolean().optional(),
+      ...complianceFields,
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const {
-      token,
       financialInstitution,
       branchOffice,
       creditOfficer,
@@ -298,16 +369,47 @@ export const createProperty = baseProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate,
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
       ...propertyData
     } = input;
+    const compliance = {
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
+    };
+
+    // `purpose` es obligatorio en la solicitud: antes se intentaba crearla
+    // sin él y Prisma fallaba con un error 500.
+    if ((financialInstitution || clientName || dataConsentGiven) && !purpose) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "Indica el propósito del avalúo para registrar los datos de la solicitud.",
+      });
+    }
 
     const property = await db.property.create({
       data: {
         ...propertyData,
+        ...propertyComplianceData(compliance),
         userId,
         status: "DRAFT",
         valuationRequest:
-          financialInstitution || clientName || purpose
+          purpose
             ? {
                 create: {
                   financialInstitution,
@@ -327,6 +429,7 @@ export const createProperty = baseProcedure
                   requiredDate: requiredDate
                     ? new Date(requiredDate)
                     : undefined,
+                  ...consentData(compliance, false),
                 },
               }
             : undefined,
@@ -347,10 +450,9 @@ export const createProperty = baseProcedure
     return property;
   });
 
-export const getProperties = baseProcedure
+export const getProperties = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       status: z
         .enum([
           "DRAFT",
@@ -364,10 +466,10 @@ export const getProperties = baseProcedure
       offset: z.number().default(0),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
-    const where: any = { userId };
+    const where: Prisma.PropertyWhereInput = { userId };
     if (input.status) {
       where.status = input.status;
     }
@@ -382,6 +484,8 @@ export const getProperties = baseProcedure
               valuationReports: true,
             },
           },
+          // La página de costos resume las obras adicionales de cada inmueble.
+          additionalWorks: true,
         },
         orderBy: { createdAt: "desc" },
         take: input.limit,
@@ -393,15 +497,14 @@ export const getProperties = baseProcedure
     return { properties, total };
   });
 
-export const getProperty = baseProcedure
+export const getProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -445,17 +548,17 @@ export const getProperty = baseProcedure
       }
     }
 
-    return property;
+    // Bucket privado: las fotos se entregan con URLs firmadas temporales.
+    return { ...property, photos: await withSignedPhotoUrls(property.photos) };
   });
 
-export const getPropertyStats = baseProcedure
+export const getPropertyStats = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
     }),
   )
-  .query(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .query(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const [
       totalProperties,
@@ -494,10 +597,9 @@ export const getPropertyStats = baseProcedure
     };
   });
 
-export const updateProperty = baseProcedure
+export const updateProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
       // Basic Information
       address: z.string().optional(),
@@ -746,15 +848,17 @@ export const updateProperty = baseProcedure
       registrationNumber: z.string().optional(),
       hasLiens: z.boolean().optional(),
       hasEncumbrances: z.boolean().optional(),
+      ...complianceFields,
 
       status: z.string().optional(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const existingProperty = await db.property.findUnique({
       where: { id: input.propertyId },
+      include: { valuationRequest: { select: { id: true, dataConsentGiven: true } } },
     });
 
     if (!existingProperty) {
@@ -779,7 +883,6 @@ export const updateProperty = baseProcedure
     }
 
     const {
-      token,
       propertyId,
       financialInstitution,
       branchOffice,
@@ -796,12 +899,35 @@ export const updateProperty = baseProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate,
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
       ...updateData
     } = input;
+    const compliance = {
+      registryCertificateNumber,
+      registryCertificateDate,
+      registryOffice,
+      liensDetails,
+      necSeismicZone,
+      necSoilType,
+      dataConsentGiven,
+      dataConsentBy,
+      dataConsentMethod,
+    };
 
-    const cleanedUpdateData = Object.fromEntries(
-      Object.entries(updateData).filter(([_, v]) => v !== undefined),
-    );
+    const cleanedUpdateData = {
+      ...Object.fromEntries(
+        Object.entries(updateData).filter(([_, v]) => v !== undefined),
+      ),
+      ...propertyComplianceData(compliance),
+    };
 
     const rawRequestData = {
       financialInstitution,
@@ -819,29 +945,44 @@ export const updateProperty = baseProcedure
       requestedLoanAmount,
       loanTerm,
       requiredDate: requiredDate ? new Date(requiredDate) : undefined,
+      ...consentData(
+        compliance,
+        existingProperty.valuationRequest?.dataConsentGiven ?? false,
+      ),
     };
 
     const requestData = Object.fromEntries(
       Object.entries(rawRequestData).filter(([_, v]) => v !== undefined),
-    );
+    ) as Prisma.ValuationRequestUpdateWithoutPropertyInput;
 
     const hasRequestData = Object.keys(requestData).length > 0;
 
-    console.log("📥 2. BACKEND RECIBIÓ SOLICITUD:", requestData);
-    console.log("❓ ¿Hará el Upsert?:", hasRequestData);
+    // Crear la solicitud exige el propósito (campo obligatorio).
+    if (hasRequestData && !existingProperty.valuationRequest && !purpose) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "Indica el propósito del avalúo para registrar los datos de la solicitud.",
+      });
+    }
 
     const property = await db.property.update({
       where: { id: input.propertyId },
       data: {
         ...cleanedUpdateData,
+        // Si la solicitud existe se actualiza solo lo enviado; si no, se crea
+        // (con propósito, ya validado). Un upsert exigía el propósito aun al
+        // actualizar y fallaba con un 500 si no se reenviaba.
         ...(hasRequestData
           ? {
-              valuationRequest: {
-                upsert: {
-                  create: requestData,
-                  update: requestData,
-                },
-              },
+              valuationRequest: existingProperty.valuationRequest
+                ? { update: requestData }
+                : {
+                    create: {
+                      ...requestData,
+                      purpose: purpose!,
+                    } as Prisma.ValuationRequestCreateWithoutPropertyInput,
+                  },
             }
           : {}),
       },
@@ -861,15 +1002,14 @@ export const updateProperty = baseProcedure
     return property;
   });
 
-export const deleteProperty = baseProcedure
+export const deleteProperty = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       propertyId: z.number(),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const property = await db.property.findUnique({
       where: { id: input.propertyId },
@@ -913,10 +1053,9 @@ export const deleteProperty = baseProcedure
     return { success: true };
   });
 
-export const importProperties = baseProcedure
+export const importProperties = protectedProcedure
   .input(
     z.object({
-      token: z.string(),
       properties: z.array(
         z.object({
           // Basic Information
@@ -1116,8 +1255,8 @@ export const importProperties = baseProcedure
       ),
     }),
   )
-  .mutation(async ({ input }) => {
-    const userId = await getUserIdFromToken(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const userId = ctx.user.id;
 
     const results = {
       created: 0,
@@ -1126,9 +1265,7 @@ export const importProperties = baseProcedure
       errors: [] as { index: number; error: string; address: string }[],
     };
 
-    for (let i = 0; i < input.properties.length; i++) {
-      const propertyData = input.properties[i];
-
+    for (const [i, propertyData] of input.properties.entries()) {
       try {
         if (propertyData.existingPropertyId) {
           const existing = await db.property.findUnique({
@@ -1184,11 +1321,11 @@ export const importProperties = baseProcedure
 
           results.created++;
         }
-      } catch (error: any) {
+      } catch (error) {
         results.failed++;
         results.errors.push({
           index: i,
-          error: error.message || "Unknown error",
+          error: error instanceof Error ? error.message : "Unknown error",
           address: propertyData.address,
         });
       }

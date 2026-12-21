@@ -2,13 +2,13 @@
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
   extensions = [postgis]
 }
 
@@ -192,6 +192,19 @@ enum SocioeconomicLevel {
   LOW
 }
 
+enum ConstructionQuality {
+  ECONOMIC
+  STANDARD
+  GOOD
+  LUXURY
+}
+
+enum ComparableSourceType {
+  OFFER // Oferta publicada (portal, letrero, corredor)
+  SALE // Transacción cerrada
+  APPRAISAL // Avalúo previo
+}
+
 enum ValuationObject {
   MARKET_VALUE
   LIQUIDATION_VALUE
@@ -207,176 +220,217 @@ model User {
   role      UserRole @default(APPRAISER)
   createdAt DateTime @default(now())
 
+  // Datos profesionales que aparecen en el bloque de firma del informe
+  professionalTitle    String? // p. ej. "Ing. Civil", "Arq."
+  professionalRegistry String? // Registro de perito calificado (SBS u otro)
+  identification       String? // Cédula / RUC
+
   properties       Property[]
   valuationReports ValuationReport[]
   auditLogs        AuditLog[]
+  reportTemplates  ReportTemplate[]
+
+  appointments        InspectionAppointment[] @relation("AppointmentAppraiser")
+  createdAppointments InspectionAppointment[] @relation("AppointmentCreator")
+}
+
+/// Textos institucionales del informe (alcance, condiciones limitantes,
+/// declaración del perito). El informe guarda una copia al generarse, así que
+/// editar una plantilla nunca altera informes ya emitidos.
+model ReportTemplate {
+  id                 Int               @id @default(autoincrement())
+  name               String
+  purpose            ValuationPurpose? // null = cualquier propósito
+  institution        String? // Banco o cliente institucional
+  scopeText          String            @db.Text
+  limitingConditions String            @db.Text // una condición por línea
+  certificationText  String            @db.Text
+  footerText         String?           @db.Text
+  validityMonths     Int               @default(12) // Vigencia del avalúo desde su aprobación
+  isDefault          Boolean           @default(false)
+  active             Boolean           @default(true)
+  createdById        Int
+  createdBy          User              @relation(fields: [createdById], references: [id])
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  reports ValuationReport[]
 }
 
 model ValuationRequest {
-  id                    Int      @id @default(autoincrement())
+  id Int @id @default(autoincrement())
 
   // Requesting Entity
-  financialInstitution  String?  // Nombre de la entidad financiera
-  branchOffice          String?  // Oficina/sucursal
-  creditOfficer         String?   // Oficial de crédito responsable
+  financialInstitution String? // Nombre de la entidad financiera
+  branchOffice         String? // Oficina/sucursal
+  creditOfficer        String? // Oficial de crédito responsable
 
   // Client Information
-  clientName            String?   // Cliente solicitante
-  clientId              String?   // Cédula/RUC del cliente
-  clientPhone           String?
-  clientEmail           String?
+  clientName  String? // Cliente solicitante
+  clientId    String? // Cédula/RUC del cliente
+  clientPhone String?
+  clientEmail String?
 
   // Legal Owner (may differ from client)
-  legalOwnerName        String?   // Propietario legal según escrituras
-  legalOwnerId          String?   // Cédula/RUC del propietario
+  legalOwnerName String? // Propietario legal según escrituras
+  legalOwnerId   String? // Cédula/RUC del propietario
 
   // Purpose
-  purpose               ValuationPurpose
-  purposeDescription    String?  @db.Text // Descripción adicional si es necesario
-  valuationObject       String?
+  purpose            ValuationPurpose
+  purposeDescription String?          @db.Text // Descripción adicional si es necesario
+  valuationObject    String?
 
   // Loan Information (if applicable)
-  requestedLoanAmount   Float?
-  loanTerm              Int?     // months
+  requestedLoanAmount Float?
+  loanTerm            Int? // months
 
   // Request Metadata
-  requestDate           DateTime @default(now())
-  requiredDate          DateTime? // Fecha límite de entrega
+  requestDate  DateTime  @default(now())
+  requiredDate DateTime? // Fecha límite de entrega
+
+  // ========== CONSENTIMIENTO LOPDP ==========
+  // Constancia de que el titular autorizó el tratamiento de sus datos
+  // personales (Ley Orgánica de Protección de Datos Personales, art. 8).
+  dataConsentGiven   Boolean   @default(false)
+  dataConsentAt      DateTime?
+  dataConsentBy      String? // Nombre de quien otorga el consentimiento
+  dataConsentMethod  String? // "WRITTEN", "DIGITAL", "BANK_FORM"
+  dataConsentVersion String? // Versión del texto de consentimiento aceptado
 
   // Relations
-  propertyId            Int      @unique
-  property              Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  propertyId Int      @unique
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model Property {
-  id          Int            @id @default(autoincrement())
-  userId      Int
-  user        User           @relation(fields: [userId], references: [id])
+  id     Int  @id @default(autoincrement())
+  userId Int
+  user   User @relation(fields: [userId], references: [id])
 
   // Basic Information
-  address     String
-  city        String
-  state       String
-  zipCode     String?
-  type        PropertyType
-  status      PropertyStatus @default(DRAFT)
+  address String
+  city    String
+  state   String
+  zipCode String?
+  type    PropertyType
+  status  PropertyStatus @default(DRAFT)
 
   // Geospatial Data (PostGIS)
-  latitude    Float
-  longitude   Float
+  latitude  Float
+  longitude Float
 
   // ========== LINDEROS EXACTOS ==========
   // Norte
-  northBoundaryLength     Float?   // metros
-  northBoundaryAdjacent   String?  // con qué colinda
+  northBoundaryLength   Float? // metros
+  northBoundaryAdjacent String? // con qué colinda
 
   // Sur
-  southBoundaryLength     Float?
-  southBoundaryAdjacent   String?
+  southBoundaryLength   Float?
+  southBoundaryAdjacent String?
 
   // Este
-  eastBoundaryLength      Float?
-  eastBoundaryAdjacent    String?
+  eastBoundaryLength   Float?
+  eastBoundaryAdjacent String?
 
   // Oeste
-  westBoundaryLength      Float?
-  westBoundaryAdjacent    String?
+  westBoundaryLength   Float?
+  westBoundaryAdjacent String?
 
   // ========== ÁREAS ==========
-  landArea                Float?   // m² (general)
-  builtArea               Float?   // m² (general)
+  landArea  Float? // m² (general)
+  builtArea Float? // m² (general)
 
   // Comparación de áreas
-  areaAccordingToDeed     Float?   // m² según escritura
-  areaOnSite              Float?   // m² medida en sitio
+  areaAccordingToDeed Float? // m² según escritura
+  areaOnSite          Float? // m² medida en sitio
 
   // Physical Characteristics (existing)
-  bedrooms    Int?
-  bathrooms   Int?
-  floors      Int?
-  yearBuilt   Int?
+  bedrooms  Int?
+  bathrooms Int?
+  floors    Int?
+  yearBuilt Int?
 
   // Additional Property Characteristics (existing)
   frontageWidth   Float?
   topography      String?
   occupancyStatus String?
-  zoning          String?          // Mantener para compatibilidad, pero usar los nuevos campos
+  zoning          String? // Mantener para compatibilidad, pero usar los nuevos campos
   parking         Int?
   amenities       String[]
 
   // ========== ENTORNO Y SERVICIOS PÚBLICOS ==========
   // Clasificación de zona
-  zoneClassification      LandUseType?
-  urbanConsolidation      UrbanConsolidation?
-  populationDensity       PopulationDensity?
+  zoneClassification LandUseType?
+  urbanConsolidation UrbanConsolidation?
+  populationDensity  PopulationDensity?
 
   // Vías y accesos
-  roadType                RoadType?
-  roadCondition           String?  // "EXCELLENT", "GOOD", "REGULAR", "POOR"
-  sidewalkAvailable       Boolean  @default(false)
+  roadType          RoadType?
+  roadCondition     String? // "EXCELLENT", "GOOD", "REGULAR", "POOR"
+  sidewalkAvailable Boolean   @default(false)
 
   // Servicios públicos (booleanos)
-  hasPotableWater         Boolean  @default(false)
-  hasStormDrainage        Boolean  @default(false)
-  hasSanitarySewer        Boolean  @default(false)
-  hasElectricityAerial    Boolean  @default(false)
+  hasPotableWater           Boolean @default(false)
+  hasStormDrainage          Boolean @default(false)
+  hasSanitarySewer          Boolean @default(false)
+  hasElectricityAerial      Boolean @default(false)
   hasElectricityUnderground Boolean @default(false)
-  hasTelephone            Boolean  @default(false)
-  hasInternet             Boolean  @default(false)
-  hasStreetLighting       Boolean  @default(false)
-  hasGarbageCollection    Boolean  @default(false)
+  hasTelephone              Boolean @default(false)
+  hasInternet               Boolean @default(false)
+  hasStreetLighting         Boolean @default(false)
+  hasGarbageCollection      Boolean @default(false)
 
   // ========== ESPECIFICACIONES TÉCNICAS GRANULARES ==========
   // Cimentación
-  foundationType          FoundationType?
-  foundationDescription   String?
+  foundationType        FoundationType?
+  foundationDescription String?
 
   // Estructura
-  structureType           StructureType?
-  structureDescription    String?
+  structureType        StructureType?
+  structureDescription String?
 
   // Mampostería
-  masonryType             MasonryType?
-  masonryDescription      String?
+  masonryType        MasonryType?
+  masonryDescription String?
 
   // Entrepisos
-  floorType               FloorType?
-  floorDescription        String?
+  floorType        FloorType?
+  floorDescription String?
 
   // Revestimientos
-  exteriorCoating         CoatingType?
-  interiorCoating         CoatingType?
-  coatingDescription      String?
+  exteriorCoating    CoatingType?
+  interiorCoating    CoatingType?
+  coatingDescription String?
 
   // Carpintería (puertas y ventanas)
-  carpentryType           CarpentryType?
-  carpentryDescription    String?
+  carpentryType        CarpentryType?
+  carpentryDescription String?
 
   // Cerrajería
-  locksmithType           String?  // "STANDARD", "SECURITY", "HIGH_SECURITY"
-  locksmithDescription    String?
+  locksmithType        String? // "STANDARD", "SECURITY", "HIGH_SECURITY"
+  locksmithDescription String?
 
   // Vidriería
-  glazingType             GlazingType?
-  glazingDescription      String?
+  glazingType        GlazingType?
+  glazingDescription String?
 
   // Instalaciones hidrosanitarias
-  plumbingType            PlumbingType?
-  plumbingDescription     String?
+  plumbingType        PlumbingType?
+  plumbingDescription String?
 
   // Instalaciones eléctricas
-  electricalType          ElectricalType?
-  electricalDescription   String?
-  electricalCapacity      String?  // ej. "110V", "220V", "trifásico"
+  electricalType        ElectricalType?
+  electricalDescription String?
+  electricalCapacity    String? // ej. "110V", "220V", "trifásico"
 
   // Construction Details (existing - mantener para compatibilidad)
-  roofMaterial       String?
-  wallMaterial       String?
-  floorMaterial      String?
-  conservationState  ConservationState?
+  roofMaterial      String?
+  wallMaterial      String?
+  floorMaterial     String?
+  conservationState ConservationState?
 
   // Legal Information (extracted via OCR)
   legalOwner         String?
@@ -385,62 +439,74 @@ model Property {
   hasLiens           Boolean @default(false)
   hasEncumbrances    Boolean @default(false)
 
+  // Certificado del Registro de la Propiedad (historia de dominio y gravámenes)
+  registryCertificateNumber String?
+  registryCertificateDate   DateTime?
+  registryOffice            String? // Registro de la Propiedad del cantón
+  liensDetails              String?   @db.Text // Detalle de gravámenes/limitaciones
+
+  // Peligro sísmico según NEC-SE-DS (NEC-15): zona I–VI (factor Z) y tipo de
+  // perfil de suelo A–F.
+  necSeismicZone String?
+  necSoilType    String?
+
   // ========== SBS COMPLIANCE FIELDS (Anexo 1, Sección 3) ==========
   // Régimen de propiedad
-  propertyRegime              PropertyRegime?
+  propertyRegime PropertyRegime?
 
   // Fecha de inspección (diferente a la fecha del reporte)
-  inspectionDate              DateTime?
-  personPresentAtInspection   String?
+  inspectionDate            DateTime?
+  personPresentAtInspection String?
 
   // Índice de saturación del sector (% lotes construidos vs baldíos)
-  saturationIndex             Float?
+  saturationIndex Float?
 
   // Nivel socioeconómico del sector
-  socioeconomicLevel          SocioeconomicLevel?
+  socioeconomicLevel SocioeconomicLevel?
 
   // Coeficientes urbanísticos
-  cos                         Float?   // Coeficiente de Ocupación del Suelo
-  cus                         Float?   // Coeficiente de Utilización del Suelo
+  cos Float? // Coeficiente de Ocupación del Suelo
+  cus Float? // Coeficiente de Utilización del Suelo
 
   // Servidumbres y restricciones
-  easementsAndRestrictions    String?  @db.Text
+  easementsAndRestrictions String? @db.Text
 
   // Características panorámicas (vistas, entorno)
-  panoramicCharacteristics    String?  @db.Text
+  panoramicCharacteristics String? @db.Text
 
   // Unidades arrendables (para propiedades de renta)
-  rentableUnits               Int?
+  rentableUnits Int?
 
   // Porcentaje de alícuota para propiedad horizontal (apartamentos)
-  aliquotPercentage       Float?   // Porcentaje de participación en áreas comunales
+  aliquotPercentage Float? // Porcentaje de participación en áreas comunales
 
   // Desglose granular de estado de obra gris y acabados
-  roofCondition               String?  // Estado del techo
-  fenceCondition              String?  // Estado de cerramiento/cerca
-  ceilingCondition            String?  // Estado de cielo raso
-  stairsCondition             String?  // Estado de escaleras
+  roofCondition    String? // Estado del techo
+  fenceCondition   String? // Estado de cerramiento/cerca
+  ceilingCondition String? // Estado de cielo raso
+  stairsCondition  String? // Estado de escaleras
 
   // Número de fachadas
-  numberOfFacades             Int?
+  numberOfFacades Int?
 
   // Registro de mantenimiento
-  hasMaintenanceLogs          Boolean  @default(false)
-  maintenanceNotes            String?  @db.Text
+  hasMaintenanceLogs Boolean @default(false)
+  maintenanceNotes   String? @db.Text
 
   // Metadata
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
   completedAt DateTime?
-  updatedAt   DateTime @default(now()) @updatedAt
+  updatedAt   DateTime  @default(now()) @updatedAt
 
   // Relations
-  valuationRequest    ValuationRequest?
-  photos              PropertyPhoto[]
-  comparables         Comparable[]
-  valuationReports    ValuationReport[]
-  riskAssessments     RiskAssessment[]
-  additionalWorks     AdditionalWork[]
-  auditLogs           AuditLog[]
+  valuationRequest ValuationRequest?
+  photos           PropertyPhoto[]
+  comparables      Comparable[]
+  valuationReports ValuationReport[]
+  riskAssessments  RiskAssessment[]
+  additionalWorks  AdditionalWork[]
+  appointments     InspectionAppointment[]
+  auditLogs        AuditLog[]
 }
 
 model PropertyPhoto {
@@ -449,12 +515,12 @@ model PropertyPhoto {
   property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
   // Storage
-  minioKey   String   // S3/MinIO object key
-  url        String   // Presigned URL or public URL
+  minioKey String // S3/MinIO object key
+  url      String // Presigned URL or public URL
 
   // Metadata
-  category   String   // "facade", "interior", "kitchen", "bathroom", "damage", "document"
-  caption    String?
+  category String // "facade", "interior", "kitchen", "bathroom", "damage", "document"
+  caption  String?
 
   // EXIF Data (immutable for audit)
   latitude   Float?
@@ -464,9 +530,9 @@ model PropertyPhoto {
 
   // AI Analysis
   detectedIssues String[] // ["crack", "humidity", "corrosion"]
-  aiConfidence   Float?   // 0-1
+  aiConfidence   Float? // 0-1
 
-  createdAt  DateTime @default(now())
+  createdAt DateTime @default(now())
 }
 
 model Comparable {
@@ -475,113 +541,210 @@ model Comparable {
   property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
   // Source
-  source     String   // "portal.com", "manual", "scraped"
-  sourceUrl  String?
+  source      String // "portal.com", "manual", "scraped"
+  sourceUrl   String?
+  sourceType  ComparableSourceType @default(OFFER)
+  contactInfo String? // Corredor / teléfono para verificación
 
   // Location
-  address    String
-  distance   Float    // meters from subject property
+  address   String
+  latitude  Float?
+  longitude Float?
+  distance  Float // meters from subject property
 
   // Characteristics
-  price      Float
-  pricePerM2 Float
-  area       Float
-  bedrooms   Int?
-  bathrooms  Int?
-  yearBuilt  Int?
+  propertyType      PropertyType?
+  price             Float
+  pricePerM2        Float
+  area              Float // Área de referencia (construida; de terreno si es lote)
+  landArea          Float?
+  bedrooms          Int?
+  bathrooms         Int?
+  yearBuilt         Int?
+  conservationState ConservationState?
 
-  // Adjustment Factors
-  locationAdjustment Float @default(1.0)
-  sizeAdjustment     Float @default(1.0)
-  ageAdjustment      Float @default(1.0)
-  qualityAdjustment  Float @default(1.0)
+  // Adjustment Factors (homologación). >1 si el comparable es inferior al
+  // sujeto, <1 si es superior.
+  negotiationFactor  Float   @default(1.0) // Descuento de oferta a precio de cierre
+  locationAdjustment Float   @default(1.0)
+  sizeAdjustment     Float   @default(1.0)
+  ageAdjustment      Float   @default(1.0)
+  qualityAdjustment  Float   @default(1.0)
+  otherAdjustment    Float   @default(1.0)
+  adjustmentNotes    String? @db.Text
 
-  adjustedPrice      Float
+  homologatedPricePerM2 Float   @default(0)
+  adjustedPrice         Float // homologatedPricePerM2 × area
+  included              Boolean @default(true) // Excluir valores atípicos sin borrarlos
 
   // Metadata
   listingDate DateTime?
+  createdById Int?
   createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+}
+
+// ========== TABLAS PARAMÉTRICAS (versionadas) ==========
+// Las filas no se editan: para cambiar un valor se cierra la vigente
+// (validTo) y se crea una nueva. Los informes guardan el id y el valor usado.
+
+model ConstructionCostRate {
+  id           Int                 @id @default(autoincrement())
+  propertyType PropertyType
+  quality      ConstructionQuality
+  city         String? // null = aplica a todo el país
+  costPerM2    Float // Costo de reposición nuevo, USD/m²
+  source       String // Ej. "Cámara de la Construcción de Quito, oct-2026"
+  notes        String?             @db.Text
+  validFrom    DateTime            @default(now())
+  validTo      DateTime?
+  createdById  Int
+  createdAt    DateTime            @default(now())
+
+  @@index([propertyType, quality, city])
+}
+
+model LandValueZone {
+  id          Int       @id @default(autoincrement())
+  city        String
+  sector      String // Barrio / zona homogénea / AIVA
+  valuePerM2  Float // USD/m²
+  source      String // Ej. "AIVA Municipio de Quito 2026"
+  notes       String?   @db.Text
+  validFrom   DateTime  @default(now())
+  validTo     DateTime?
+  createdById Int
+  createdAt   DateTime  @default(now())
+
+  @@index([city])
 }
 
 model ValuationReport {
-  id         Int          @id @default(autoincrement())
+  id         Int      @id @default(autoincrement())
   propertyId Int
-  property   Property     @relation(fields: [propertyId], references: [id])
+  property   Property @relation(fields: [propertyId], references: [id])
   userId     Int
-  user       User         @relation(fields: [userId], references: [id])
+  user       User     @relation(fields: [userId], references: [id])
 
-  status     ReportStatus @default(GENERATING)
+  status ReportStatus @default(GENERATING)
 
   // Objeto de valoración según SBS
-  valuationObject  ValuationObject?
+  valuationObject ValuationObject?
 
   // ========== VALORES DE AVALÚO ==========
   // Método de Homologación (Comparables)
-  marketValue          Float?
+  marketValue Float?
 
   // Método de Costo
-  costValue            Float?
+  costValue Float?
 
   // Método de Renta (Capitalización de Rentas)
-  incomeValue          Float?
+  incomeValue Float?
 
   // Valores adicionales requeridos por normativa
-  cadastralValue       Float?  // Valor catastral municipal
-  realizationValue     Float?  // Valor de realización/oportunidad
+  cadastralValue   Float? // Valor catastral municipal
+  realizationValue Float? // Valor de realización/oportunidad
 
   // Valor final
-  finalValue           Float?  // Promedio ponderado o decisión del perito
+  finalValue Float? // Promedio ponderado o decisión del perito
+
+  // ========== CONCILIACIÓN (decisión del perito) ==========
+  marketWeight        Float? // % asignado a cada enfoque (suman 100)
+  costWeight          Float?
+  incomeWeight        Float?
+  realizationPercent  Float? // % del valor de mercado para el valor de realización
+  reconciliationNotes String?              @db.Text // Justificación del perito
+  constructionQuality ConstructionQuality?
 
   // ========== DESGLOSE DE COSTOS ==========
-  landValue            Float?
-  constructionCost     Float?
-  additionalWorksCost  Float?  // Suma de obras adicionales
-  depreciationAmount   Float?
-  depreciationMethod   String? // "Ross-Heidecke", "Fitto-Corvini", "Lineal"
+  landValue           Float?
+  constructionCost    Float?
+  additionalWorksCost Float? // Suma de obras adicionales
+  depreciationAmount  Float?
+  depreciationMethod  String? // "Ross-Heidecke", "Fitto-Corvini", "Lineal"
 
   // Vida útil
-  totalUsefulLife      Int?    // años
-  remainingUsefulLife  Int?    // años
-  chronologicalAge     Int?    // años
+  totalUsefulLife     Int? // años
+  remainingUsefulLife Int? // años
+  chronologicalAge    Int? // años
 
   // ========== ENFOQUE DE CAPITALIZACIÓN DE RENTAS ==========
-  estimatedMonthlyRent Float?  // Renta mensual estimada
-  annualGrossIncome    Float?  // Ingreso bruto anual
-  operatingExpenses    Float?  // Gastos operativos anuales
-  annualNetIncome      Float?  // Ingreso neto anual
-  capitalizationRate   Float?  // Tasa de capitalización (%)
+  estimatedMonthlyRent Float? // Renta mensual estimada
+  annualGrossIncome    Float? // Ingreso bruto anual
+  operatingExpenses    Float? // Gastos operativos anuales
+  annualNetIncome      Float? // Ingreso neto anual
+  capitalizationRate   Float? // Tasa de capitalización (%)
 
   // ========== PARÁMETROS DE CÁLCULO (INMUTABILIDAD LEGAL) ==========
   // Snapshot de todos los parámetros usados en el momento del cálculo
-  parametersSnapshot   Json?   // {
-                               //   "baseCosts": { "concrete": 150, "steel": 200, ... },
-                               //   "depreciationIndices": { "excellent": 0.95, "good": 0.85, ... },
-                               //   "calculationDate": "2024-01-15",
-                               //   "exchangeRate": 1.0,
-                               //   "inflationIndex": 1.05,
-                               //   ...
-                               // }
+  parametersSnapshot Json? // {
+  //   "baseCosts": { "concrete": 150, "steel": 200, ... },
+  //   "depreciationIndices": { "excellent": 0.95, "good": 0.85, ... },
+  //   "calculationDate": "2024-01-15",
+  //   "exchangeRate": 1.0,
+  //   "inflationIndex": 1.05,
+  //   ...
+  // }
 
   // AI-Generated Content
   environmentDescription String? @db.Text
   technicalDescription   String? @db.Text
   valueJustification     String? @db.Text
 
+  // ========== PLANTILLA ==========
+  templateId       Int?
+  template         ReportTemplate? @relation(fields: [templateId], references: [id])
+  templateSnapshot Json? // Textos de la plantilla al generar
+
+  // ========== VERSIONES ==========
+  // Un informe aprobado no se modifica: las correcciones crean una nueva
+  // versión que reemplaza a la anterior al ser aprobada.
+  version           Int               @default(1)
+  previousVersionId Int?
+  previousVersion   ValuationReport?  @relation("ReportVersions", fields: [previousVersionId], references: [id])
+  nextVersions      ValuationReport[] @relation("ReportVersions")
+  revisionReason    String?           @db.Text
+  supersededAt      DateTime?
+
   // Document
-  pdfUrl               String?
-  documentHash         String? // SHA-256 for immutability
+  pdfUrl       String? // Heredado: ya no se usa (bucket privado)
+  pdfKey       String? // Clave del PDF de trabajo en el almacenamiento
+  documentHash String? // SHA-256 del contenido (datos) del informe
+
+  // ========== SELLO DE APROBACIÓN ==========
+  // Al aprobar se genera el PDF definitivo, se guarda y se calcula su hash.
+  verificationCode String? @unique
+  sealedPdfKey     String?
+  sealedPdfHash    String? // SHA-256 del archivo PDF sellado
+
+  // ========== FIRMA ELECTRÓNICA (FirmaEC u otra) ==========
+  // El perito firma el PDF sellado con su certificado y lo sube; se verifica
+  // que el firmado conserve íntegro el documento sellado.
+  signedPdfKey  String?
+  signedPdfHash String?
+  signedAt      DateTime?
+  signedById    Int?
+
+  // ========== DECLARACIONES DEL PERITO AL ENVIAR A REVISIÓN ==========
+  submittedAt            DateTime? // Último envío a revisión (base del SLA)
+  textsReviewedAt        DateTime? // El perito revisó los textos redactados por IA
+  textsEditedAt          DateTime? // Última edición manual de los textos
+  independenceDeclaredAt DateTime? // Declaración de independencia e imparcialidad
+
+  // Vigencia del avalúo: se fija al aprobar (aprobación + meses de vigencia)
+  validUntil DateTime?
 
   // Audit Trail
-  generatedAt  DateTime?
-  approvedAt   DateTime?
-  approvedBy   Int?
-  rejectedAt   DateTime?
-  rejectionReason   String?  @db.Text
+  generatedAt     DateTime?
+  approvedAt      DateTime?
+  approvedBy      Int?
+  rejectedAt      DateTime?
+  rejectionReason String?   @db.Text
 
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @default(now()) @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 
-  auditLogs    AuditLog[]
+  auditLogs AuditLog[]
 }
 
 model RiskAssessment {
@@ -590,118 +753,118 @@ model RiskAssessment {
   property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
   // ========== RIESGOS NATURALES ==========
-  floodRisk       RiskLevel @default(NONE)
-  seismicRisk     RiskLevel @default(NONE)
-  landslideRisk   RiskLevel @default(NONE)
-  volcanicRisk    RiskLevel @default(NONE)
-  tsunamiRisk     RiskLevel @default(NONE)
+  floodRisk     RiskLevel @default(NONE)
+  seismicRisk   RiskLevel @default(NONE)
+  landslideRisk RiskLevel @default(NONE)
+  volcanicRisk  RiskLevel @default(NONE)
+  tsunamiRisk   RiskLevel @default(NONE)
 
   // ========== RIESGOS AMBIENTALES (CHECKLIST FORMAL) ==========
   // Actividades industriales pasadas
-  hasPastIndustrialActivity       Boolean @default(false)
-  pastIndustrialActivityDetails   String? @db.Text
+  hasPastIndustrialActivity     Boolean @default(false)
+  pastIndustrialActivityDetails String? @db.Text
 
   // Tanques subterráneos
-  hasUndergroundTanks             Boolean @default(false)
-  undergroundTanksDetails         String?
+  hasUndergroundTanks     Boolean @default(false)
+  undergroundTanksDetails String?
 
   // Uso de asbesto
-  hasAsbestos                     Boolean @default(false)
-  asbestosLocation                String?
+  hasAsbestos      Boolean @default(false)
+  asbestosLocation String?
 
   // Contaminación del suelo
-  hasSoilContamination            Boolean @default(false)
-  soilContaminationDetails        String? @db.Text
+  hasSoilContamination     Boolean @default(false)
+  soilContaminationDetails String? @db.Text
 
   // Proximidad a zonas protegidas
-  nearProtectedArea               Boolean @default(false)
-  protectedAreaName               String?
-  distanceToProtectedArea         Float?  // meters
+  nearProtectedArea       Boolean @default(false)
+  protectedAreaName       String?
+  distanceToProtectedArea Float? // meters
 
   // Proximidad a zonas de riesgo
-  nearHighRiskZone                Boolean @default(false)
-  highRiskZoneType                String? // "INDUSTRIAL", "CHEMICAL", "NUCLEAR", "MINING"
-  distanceToHighRiskZone          Float?  // meters
+  nearHighRiskZone       Boolean @default(false)
+  highRiskZoneType       String? // "INDUSTRIAL", "CHEMICAL", "NUCLEAR", "MINING"
+  distanceToHighRiskZone Float? // meters
 
   // Otros riesgos ambientales
-  hasOtherEnvironmentalRisks      Boolean @default(false)
-  otherEnvironmentalRisksDetails  String? @db.Text
+  hasOtherEnvironmentalRisks     Boolean @default(false)
+  otherEnvironmentalRisksDetails String? @db.Text
 
   // ========== RIESGOS ESTRUCTURALES ==========
   // Patologías constructivas detectadas
-  hasStructuralCracks             Boolean @default(false)
-  hasSettlement                   Boolean @default(false)
-  hasHumidity                     Boolean @default(false)
-  hasCorrosion                    Boolean @default(false)
-  hasFoundationIssues             Boolean @default(false)
-  hasRoofDamage                   Boolean @default(false)
+  hasStructuralCracks Boolean @default(false)
+  hasSettlement       Boolean @default(false)
+  hasHumidity         Boolean @default(false)
+  hasCorrosion        Boolean @default(false)
+  hasFoundationIssues Boolean @default(false)
+  hasRoofDamage       Boolean @default(false)
 
-  detectedIssues                  String[] // Lista detallada
+  detectedIssues String[] // Lista detallada
 
   // ========== EVALUACIÓN GENERAL ==========
-  overallRisk                     RiskLevel @default(NONE)
-  riskNotes                       String?   @db.Text
+  overallRisk RiskLevel @default(NONE)
+  riskNotes   String?   @db.Text
 
   // Geospatial Analysis (existing)
-  nearbyPOIs      String[]
-  accessQuality   String?
+  nearbyPOIs    String[]
+  accessQuality String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
 
 model AdditionalWork {
-  id                    Int      @id @default(autoincrement())
-  propertyId            Int
-  property              Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  id         Int      @id @default(autoincrement())
+  propertyId Int
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
   // Descripción de la obra
-  name                  String   // ej. "Piscina", "Pérgola", "Sistema domótico"
-  description           String?  @db.Text
-  category              String   // "POOL", "PERGOLA", "DOMOTICS", "FENCE", "GARDEN", "GARAGE", "OTHER"
+  name        String // ej. "Piscina", "Pérgola", "Sistema domótico"
+  description String? @db.Text
+  category    String // "POOL", "PERGOLA", "DOMOTICS", "FENCE", "GARDEN", "GARAGE", "OTHER"
 
   // Características
-  area                  Float?   // m² si aplica
-  yearBuilt             Int?
+  area      Float? // m² si aplica
+  yearBuilt Int?
 
   // Valoración
-  replacementCost       Float    // Costo de reposición nuevo
-  depreciationPercent   Float    @default(0) // Porcentaje de depreciación (0-100)
-  depreciatedValue      Float    // Valor depreciado
+  replacementCost     Float // Costo de reposición nuevo
+  depreciationPercent Float @default(0) // Porcentaje de depreciación (0-100)
+  depreciatedValue    Float // Valor depreciado
 
   // Estado
-  conservationState     ConservationState?
+  conservationState ConservationState?
 
   // Metadata
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model AuditLog {
-  id         Int      @id @default(autoincrement())
+  id Int @id @default(autoincrement())
 
   // Who
-  userId     Int?
-  user       User?    @relation(fields: [userId], references: [id])
+  userId Int?
+  user   User? @relation(fields: [userId], references: [id])
 
   // What
-  action     String   // "PROPERTY_CREATED", "PHOTO_UPLOADED", "REPORT_GENERATED", "REPORT_APPROVED"
-  entity     String   // "Property", "ValuationReport", "User"
-  entityId   Int
+  action   String // "PROPERTY_CREATED", "PHOTO_UPLOADED", "REPORT_GENERATED", "REPORT_APPROVED"
+  entity   String // "Property", "ValuationReport", "User"
+  entityId Int
 
   // Details
-  changes    String?  @db.Text // JSON string of changes
-  metadata   String?  @db.Text // Additional context
+  changes  String? @db.Text // JSON string of changes
+  metadata String? @db.Text // Additional context
 
   // When
-  timestamp  DateTime @default(now())
+  timestamp DateTime @default(now())
 
   // Related entities
   propertyId Int?
   property   Property? @relation(fields: [propertyId], references: [id])
 
-  reportId   Int?
-  report     ValuationReport? @relation(fields: [reportId], references: [id])
+  reportId Int?
+  report   ValuationReport? @relation(fields: [reportId], references: [id])
 }
 
 // ========== SPATIAL INDEX MIGRATION ==========
@@ -713,3 +876,45 @@ model AuditLog {
 // USING GIST (ST_MakePoint(longitude, latitude));
 //
 // Note: This cannot be done via prisma db push and must be executed separately.
+
+enum AppointmentStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+/// Agenda de inspecciones de campo.
+model InspectionAppointment {
+  id              Int               @id @default(autoincrement())
+  propertyId      Int
+  property        Property          @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  appraiserId     Int
+  appraiser       User              @relation("AppointmentAppraiser", fields: [appraiserId], references: [id])
+  createdById     Int
+  createdBy       User              @relation("AppointmentCreator", fields: [createdById], references: [id])
+  scheduledAt     DateTime
+  durationMinutes Int               @default(60)
+  status          AppointmentStatus @default(SCHEDULED)
+  contactName     String?
+  contactPhone    String?
+  notes           String?           @db.Text
+  completedAt     DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([appraiserId, scheduledAt])
+  @@index([propertyId])
+}
+
+/// Intentos de inicio de sesión, para limitar ataques de fuerza bruta.
+model LoginAttempt {
+  id        Int      @id @default(autoincrement())
+  email     String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}

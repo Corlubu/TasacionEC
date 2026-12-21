@@ -66,38 +66,54 @@
 # Copiar archivo de ejemplo
 cp .env.example .env
 
-# Configurar variables críticas
-OPENAI_API_KEY=sk-...           # ⚠️ REQUERIDO para generación de reportes
-JWT_SECRET=<random-string>       # ⚠️ REQUERIDO para autenticación
-ADMIN_PASSWORD=<secure-password> # ⚠️ REQUERIDO para acceso admin
+# Configurar variables críticas (ver .env.example)
+JWT_SECRET=<openssl rand -hex 32>   # ⚠️ REQUERIDO, mínimo 32 caracteres
+ADMIN_PASSWORD=<secure-password>    # ⚠️ REQUERIDO para acceso admin
+GEMINI_API_KEY=<clave>              # ⚠️ REQUERIDO para redactar informes
+S3_ENDPOINT / S3_ACCESS_KEY / S3_SECRET_KEY  # ⚠️ REQUERIDOS (almacenamiento)
+BASE_URL=https://<dominio-publico>  # ⚠️ REQUERIDO en producción: se imprime en
+                                    #    el QR y la URL de verificación del PDF
 ```
 
-**Estado Actual de Variables:**
-- `OPENAI_API_KEY`: ⚠️ Valor placeholder - DEBE cambiarse
-- `JWT_SECRET`: ✅ Configurado
-- `ADMIN_PASSWORD`: ✅ Configurado
-- `OPENROUTER_API_KEY`: ✅ Configurado (opcional)
+- La sesión viaja en una cookie `httpOnly` + `SameSite=Strict`, con `Secure`
+  cuando la petición llega por HTTPS. Detrás de un proxy, este debe enviar
+  `X-Forwarded-Proto` y `X-Forwarded-Host` (o `Host`) correctos.
 
 #### 1.2 Base de Datos
 ```bash
 # Iniciar servicios con Docker Compose
 docker-compose up -d postgres
 
-# Aplicar schema de Prisma
-pnpm db:push
+# Aplicar migraciones versionadas (prisma/migrations)
+pnpm db:migrate
+
+# Bases creadas antes con `db push` (una sola vez): primero llevar el esquema
+# al estado actual y luego marcar la migración base como aplicada. Después,
+# usar `pnpm db:migrate` normalmente.
+#   pnpm db:push
+#   pnpm prisma migrate resolve --applied 0_init
 
 # Verificar extensión PostGIS
 docker-compose exec postgres psql -U postgres -d app -c "SELECT PostGIS_version();"
 ```
 
-#### 1.3 Object Storage (MinIO)
-```bash
-# Iniciar MinIO
-docker-compose up -d minio
+#### 1.3 Object Storage (S3 compatible, bucket PRIVADO)
+Fotos, escrituras e informes contienen datos personales: el bucket debe ser
+**privado** (en Supabase: desactivar "Public bucket"). La aplicación nunca usa
+URLs públicas; entrega URLs firmadas de 1 hora tras comprobar permisos.
 
-# El setup automático creará el bucket 'property-photos'
-# Ver: src/server/scripts/setup.ts
+```bash
+# Local: SeaweedFS con credenciales obligatorias (acceso anónimo denegado)
+docker run -d --name tasacion-s3 -p 9000:8333 \
+  -v "$PWD/docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
+  chrislusf/seaweedfs:latest server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
 ```
+
+- `S3_BUCKET` (por defecto `property-photos`).
+- `S3_PUBLIC_ENDPOINT`: solo si el navegador accede al almacenamiento por otra
+  URL que el servidor (p. ej. `S3_ENDPOINT=http://s3:8333` dentro de Docker).
+- El bucket necesita CORS que permita `PUT` desde el dominio de la aplicación
+  (subida de fotos y del PDF firmado).
 
 #### 1.4 Message Broker (Kafka)
 ```bash
@@ -261,7 +277,7 @@ git push origin main
 
 # Verificar en GitHub Actions
 # El pipeline ejecutará:
-# 1. Tests (typecheck, lint, db:push)
+# 1. Tests (typecheck, lint, db:migrate)
 # 2. Build (Docker image)
 # 3. Deploy (Kubernetes)
 ```

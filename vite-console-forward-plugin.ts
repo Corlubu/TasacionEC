@@ -56,26 +56,11 @@ export function consoleForwardPlugin(
       }
     },
 
-    transformIndexHtml: {
-      order: "pre",
-      handler(html) {
-        if (!enabled) {
-          return html;
-        }
-
-        // Check if the virtual module is already imported
-        if (html.includes("virtual:console-forward")) {
-          return html;
-        }
-
-        // Inject the import script in the head section
-        return html.replace(
-          /<head[^>]*>/i,
-          (match) =>
-            `${match}\n    <script type="module">import "virtual:console-forward";</script>`,
-        );
-      },
-    },
+    // Antes se inyectaba un <script type="module"> en línea dentro de
+    // index.html. Vite convierte esos scripts en módulos
+    // "index.html?html-proxy&index=0.js" y en Windows (rutas con letra de
+    // unidad) falla con "No matching HTML proxy module found". Ahora el módulo
+    // se importa desde src/main.tsx solo en desarrollo.
 
     load(id) {
       if (id === resolvedVirtualModuleId) {
@@ -99,6 +84,8 @@ let flushTimeout = null;
 const FLUSH_DELAY = 100;
 const MAX_BUFFER_SIZE = 50;
 
+const SENSITIVE_KEY = /pass(word)?|secret|token|authorization|cookie|api[-_]?key|signature/i;
+
 function createLogEntry(level, args) {
   const stacks = [];
   const extra = [];
@@ -121,7 +108,9 @@ function createLogEntry(level, args) {
     }
     if (typeof arg === "object" && arg !== null) {
       try {
-        extra.push(JSON.parse(JSON.stringify(arg)));
+        // Ocultar contraseñas, tokens y secretos antes de enviarlos al servidor.
+        extra.push(JSON.parse(JSON.stringify(arg, (key, value) =>
+          SENSITIVE_KEY.test(key) && value != null && value !== "" ? "[OCULTO]" : value)));
       } catch {
         extra.push(String(arg));
       }

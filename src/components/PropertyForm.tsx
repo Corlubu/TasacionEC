@@ -15,7 +15,7 @@ import {
   Building2,
 } from "lucide-react";
 
-interface PropertyFormData {
+export interface PropertyFormData {
   // Basic Information
   address: string;
   city: string;
@@ -212,10 +212,47 @@ interface PropertyFormData {
   registrationNumber?: string;
   hasLiens?: boolean;
   hasEncumbrances?: boolean;
+
+  // Registro de la Propiedad y peligro sísmico (NEC-15)
+  registryCertificateNumber?: string;
+  registryCertificateDate?: string;
+  registryOffice?: string;
+  liensDetails?: string;
+  necSeismicZone?: "" | "I" | "II" | "III" | "IV" | "V" | "VI";
+  necSoilType?: "" | "A" | "B" | "C" | "D" | "E" | "F";
+
+  // Consentimiento LOPDP
+  dataConsentGiven?: boolean;
+  dataConsentBy?: string;
+  dataConsentMethod?: "" | "WRITTEN" | "DIGITAL" | "BANK_FORM";
 }
 
+/** Fecha (Date o ISO) al formato yyyy-mm-dd de un <input type="date">. */
+function toDateInput(value: unknown): string | undefined {
+  if (value instanceof Date) return value.toISOString().split("T")[0];
+  if (typeof value === "string" && value) return value.split("T")[0];
+  return undefined;
+}
+
+const NEC_ZONE_OPTIONS = [
+  { value: "I", label: "I — Z 0,15 (intermedia)" },
+  { value: "II", label: "II — Z 0,25 (alta)" },
+  { value: "III", label: "III — Z 0,30 (alta)" },
+  { value: "IV", label: "IV — Z 0,35 (alta)" },
+  { value: "V", label: "V — Z 0,40 (alta)" },
+  { value: "VI", label: "VI — Z ≥ 0,50 (muy alta)" },
+];
+const NEC_SOIL_OPTIONS = [
+  { value: "A", label: "A — Roca competente" },
+  { value: "B", label: "B — Roca de rigidez media" },
+  { value: "C", label: "C — Suelo muy denso o roca blanda" },
+  { value: "D", label: "D — Suelo rígido" },
+  { value: "E", label: "E — Suelo blando" },
+  { value: "F", label: "F — Requiere estudio geotécnico" },
+];
+
 interface PropertyFormProps {
-  initialValues?: Partial<PropertyFormData> & { valuationRequest?: any };
+  initialValues?: Partial<PropertyFormData> & { valuationRequest?: unknown };
   onSubmit: (data: PropertyFormData) => void;
   onCancel: () => void;
   isSubmitting?: boolean;
@@ -233,9 +270,9 @@ export function PropertyForm({
 }: PropertyFormProps) {
   const vReq = initialValues?.valuationRequest || {};
 
-  const sanitizeData = (source: any) => {
-    const sanitized: any = {};
-    if (!source) return sanitized;
+  const sanitizeData = (source: unknown): Record<string, unknown> => {
+    const sanitized: Record<string, unknown> = {};
+    if (!source || typeof source !== "object") return sanitized;
 
     Object.entries(source).forEach(([key, value]) => {
       if (value === null) return;
@@ -284,6 +321,8 @@ export function PropertyForm({
         state: cleanBase.state || "Pichincha",
         inspectionDate: formattedInspectionDate,
         requiredDate: formattedRequiredDate,
+        registryCertificateDate: toDateInput(cleanBase.registryCertificateDate),
+        dataConsentGiven: cleanReq.dataConsentGiven === true,
 
         sidewalkAvailable: cleanBase.sidewalkAvailable === true,
         hasPotableWater: cleanBase.hasPotableWater === true,
@@ -300,7 +339,7 @@ export function PropertyForm({
         hasMaintenanceLogs: cleanBase.hasMaintenanceLogs === true,
 
         amenities: Array.isArray(cleanBase.amenities)
-          ? cleanBase.amenities
+          ? (cleanBase.amenities as unknown[])
           : [],
       }
     : undefined;
@@ -327,17 +366,21 @@ export function PropertyForm({
       hasLiens: false,
       hasEncumbrances: false,
       hasMaintenanceLogs: false,
+      dataConsentGiven: false,
     },
     values: computedValues as PropertyFormData,
   });
 
   const propertyType = watch("type");
+  const consentGiven = watch("dataConsentGiven");
+  const consentRecord = vReq as { dataConsentAt?: Date | string | null; dataConsentVersion?: string | null };
 
   const cleanFormData = (data: PropertyFormData): PropertyFormData => {
-    const cleaned: any = { ...data };
+    const cleaned: Record<string, unknown> = { ...data };
 
     Object.keys(cleaned).forEach((key) => {
-      if (typeof cleaned[key] === "string" && cleaned[key].trim() === "") {
+      const value = cleaned[key];
+      if (typeof value === "string" && value.trim() === "") {
         delete cleaned[key];
       }
     });
@@ -368,12 +411,13 @@ export function PropertyForm({
     ];
 
     numberFields.forEach((field) => {
-      if (typeof cleaned[field] === "number" && isNaN(cleaned[field])) {
+      const value = cleaned[field];
+      if (typeof value === "number" && isNaN(value)) {
         delete cleaned[field];
       }
     });
 
-    return cleaned as PropertyFormData;
+    return cleaned as unknown as PropertyFormData;
   };
 
   const handleFormSubmit = (data: PropertyFormData) => {
@@ -400,7 +444,10 @@ export function PropertyForm({
   ];
 
   return (
-    <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-6">
+    <form
+      onSubmit={(e) => void handleSubmit(handleFormSubmit)(e)}
+      className="space-y-6"
+    >
       <Tab.Group>
         <Tab.List className="flex space-x-2 rounded-xl bg-blue-50 p-1">
           {tabs.map((tab) => (
@@ -1225,6 +1272,68 @@ export function PropertyForm({
                     />
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                <h3 className="mb-1 text-lg font-semibold text-gray-900">
+                  Consentimiento para datos personales (LOPDP)
+                </h3>
+                <p className="mb-3 text-sm text-gray-600">
+                  Si registras nombre, cédula o contacto del cliente o del
+                  propietario, debe constar su autorización para tratarlos.
+                  Sin ella no se puede emitir el informe.
+                </p>
+                <label className="mb-3 flex cursor-pointer items-start gap-2">
+                  <input
+                    type="checkbox"
+                    {...register("dataConsentGiven")}
+                    className="mt-1 h-4 w-4 rounded border-gray-300 text-emerald-600"
+                  />
+                  <span className="text-sm text-gray-800">
+                    El titular autorizó el tratamiento de sus datos personales
+                    para elaborar este avalúo y conservarlo durante el plazo
+                    legal, y fue informado de sus derechos de acceso,
+                    rectificación, eliminación y oposición.
+                  </span>
+                </label>
+                {consentGiven && (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-gray-700">
+                        Otorgado por *
+                      </label>
+                      <input
+                        type="text"
+                        {...register("dataConsentBy")}
+                        className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                        placeholder="Nombre del titular"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-gray-700">
+                        Medio
+                      </label>
+                      <select
+                        {...register("dataConsentMethod")}
+                        className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                      >
+                        <option value="">Seleccionar...</option>
+                        <option value="WRITTEN">Formulario firmado</option>
+                        <option value="DIGITAL">Aceptación digital</option>
+                        <option value="BANK_FORM">Formulario de la entidad financiera</option>
+                      </select>
+                    </div>
+                    {consentRecord.dataConsentAt && (
+                      <p className="text-xs text-gray-600 md:col-span-2">
+                        Registrado el{" "}
+                        {new Date(consentRecord.dataConsentAt).toLocaleDateString("es-EC")}
+                        {consentRecord.dataConsentVersion
+                          ? ` · texto ${consentRecord.dataConsentVersion}`
+                          : ""}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </Tab.Panel>
 
@@ -2275,6 +2384,93 @@ export function PropertyForm({
                         Tiene Hipotecas
                       </span>
                     </label>
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      N.º de certificado de gravámenes
+                    </label>
+                    <input
+                      type="text"
+                      {...register("registryCertificateNumber")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                      placeholder="Certificado del Registro de la Propiedad"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      Fecha del certificado
+                    </label>
+                    <input
+                      type="date"
+                      {...register("registryCertificateDate")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      Registro de la Propiedad
+                    </label>
+                    <input
+                      type="text"
+                      {...register("registryOffice")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                      placeholder="Registro de la Propiedad del cantón Quito"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      Detalle de gravámenes o limitaciones
+                    </label>
+                    <textarea
+                      rows={2}
+                      {...register("liensDetails")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                      placeholder="Hipoteca a favor de..., prohibición de enajenar..."
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="mb-1 text-lg font-semibold text-gray-900">
+                  Peligro sísmico (NEC-SE-DS)
+                </h3>
+                <p className="mb-4 text-sm text-gray-600">
+                  Zona según el mapa de la Norma Ecuatoriana de la Construcción
+                  y perfil de suelo del sitio.
+                </p>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      Zona sísmica
+                    </label>
+                    <select
+                      {...register("necSeismicZone")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                    >
+                      <option value="">Seleccionar...</option>
+                      {NEC_ZONE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                      Perfil de suelo
+                    </label>
+                    <select
+                      {...register("necSoilType")}
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-transparent focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
+                    >
+                      <option value="">Seleccionar...</option>
+                      {NEC_SOIL_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               </div>

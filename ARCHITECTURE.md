@@ -109,7 +109,7 @@ Prisma → PostgreSQL → AuditLog
 
 **Mejoras Futuras:**
 - Integración con API de Cámara de la Construcción
-- Métodos de depreciación avanzados (Ross-Heidecke, Fitto-Corvini)
+- Métodos de depreciación: Ross-Heidecke y Lineal (Fitto-Corvini pendiente de cargar la tabla oficial)
 - Ajustes por calidad de materiales
 - Costos de mantenimiento correctivo/defectivo
 
@@ -334,12 +334,12 @@ pnpm install
 
 4. **Iniciar servicios**
 ```bash
-docker-compose up -d  # PostgreSQL + MinIO
+docker-compose up -d  # PostgreSQL + SeaweedFS
 ```
 
 5. **Migrar base de datos**
 ```bash
-pnpm prisma db push
+pnpm db:migrate   # bases previas (una vez): pnpm db:push && pnpm prisma migrate resolve --applied 0_init
 ```
 
 6. **Iniciar aplicación**

@@ -38,7 +38,7 @@ interface SearchForm {
 
 function GeospatialPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
   const searchParams = Route.useSearch();
 
@@ -54,7 +54,7 @@ function GeospatialPage() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
@@ -74,7 +74,6 @@ function GeospatialPage() {
   const searchQuery = useQuery(
     trpc.searchPropertiesNearLocation.queryOptions(
       {
-        token: token!,
         latitude: searchLocation?.lat || 0,
         longitude: searchLocation?.lng || 0,
         radiusKm: searchParams.radius || 5,
@@ -82,7 +81,7 @@ function GeospatialPage() {
         offset: 0,
       },
       {
-        enabled: !!searchLocation && !!token,
+        enabled: !!searchLocation && !!user,
       }
     )
   );
@@ -103,7 +102,7 @@ function GeospatialPage() {
         setValue("latitude", lat.toString());
         setValue("longitude", lng.toString());
         setSearchLocation({ lat, lng });
-        navigate({
+        void navigate({
           to: "/geospatial",
           search: { lat, lng, radius: searchParams.radius || 5 },
         });
@@ -133,7 +132,7 @@ function GeospatialPage() {
     }
 
     setSearchLocation({ lat, lng });
-    navigate({
+    void navigate({
       to: "/geospatial",
       search: { lat, lng, radius: data.radiusKm },
     });
@@ -187,7 +186,7 @@ function GeospatialPage() {
 
         {/* Search Form */}
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-6">
             {/* Info Banner */}
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex items-start space-x-3">
               <MapPin className="w-5 h-5 text-blue-600 mt-0.5 flex-shrink-0" />
@@ -373,7 +372,7 @@ function GeospatialPage() {
                 {properties.map((property) => (
                   <div
                     key={property.id}
-                    onClick={() => navigate({ to: `/properties/${property.id}` })}
+                    onClick={() => void navigate({ to: `/properties/${property.id}` })}
                     className="bg-white rounded-xl border border-gray-200 overflow-hidden hover:shadow-lg transition-shadow cursor-pointer group"
                   >
                     {/* Property Image Placeholder */}

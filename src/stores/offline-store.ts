@@ -73,7 +73,7 @@ interface OfflineStore {
 const indexedDBStorage: StateStorage = {
   getItem: async (name: string): Promise<string | null> => {
     try {
-      const value = await get(name);
+      const value = await get<string>(name);
       return value || null;
     } catch (error) {
       console.error("Error reading from IndexedDB:", error);

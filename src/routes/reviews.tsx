@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect } from "react";
 import toast from "react-hot-toast";
+import { ReviewSlaPanel, slaBadge } from "~/components/ReviewSlaPanel";
 
 export const Route = createFileRoute("/reviews")({
   component: ReviewsInboxPage,
@@ -21,24 +22,26 @@ export const Route = createFileRoute("/reviews")({
 
 function ReviewsInboxPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
   const trpc = useTRPC();
 
   // Protección de Ruta Doble
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
       return;
     }
     if (user?.role !== "ADMIN" && user?.role !== "SUPERVISOR") {
       toast.error("Acceso denegado. Área exclusiva de revisión.");
-      navigate({ to: "/dashboard" });
+      void navigate({ to: "/dashboard" });
     }
   }, [isAuthenticated, user, navigate]);
 
   const pendingQuery = useQuery(
-    trpc.getPendingReviews.queryOptions({ token: token! }),
+    trpc.getPendingReviews.queryOptions(),
   );
+  const metricsQuery = useQuery(trpc.getReviewMetrics.queryOptions({ days: 30 }));
+  const slaHours = metricsQuery.data?.slaHours ?? 48;
 
   const formatCurrency = (val: number | null | undefined) => {
     if (!val) return "$0";
@@ -72,6 +75,8 @@ function ReviewsInboxPage() {
           </p>
         </div>
 
+        <ReviewSlaPanel />
+
         {/* Lista de Reportes Pendientes */}
         {reports.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white py-24">
@@ -101,8 +106,19 @@ function ReviewsInboxPage() {
                     <span>•</span>
                     <span>
                       Enviado el{" "}
-                      {new Date(report.updatedAt).toLocaleDateString("es-EC")}
+                      {new Date(report.submittedAt ?? report.updatedAt).toLocaleString("es-EC", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
                     </span>
+                    {(() => {
+                      const b = slaBadge(report.submittedAt, slaHours);
+                      return b ? (
+                        <span className={`rounded-md px-2 py-0.5 text-xs font-medium ${b.cls}`}>
+                          {b.text}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
 
                   <h3 className="mt-2 text-xl font-bold text-gray-900">
@@ -133,7 +149,7 @@ function ReviewsInboxPage() {
                 <div className="border-t border-gray-100 bg-gray-50 p-6 md:border-l md:border-t-0 md:bg-white">
                   <button
                     onClick={() =>
-                      navigate({ to: `/properties/${report.propertyId}` })
+                      void navigate({ to: `/properties/${report.propertyId}` })
                     }
                     className="flex w-full items-center justify-center space-x-2 rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white transition-all hover:bg-blue-700 md:w-auto"
                   >

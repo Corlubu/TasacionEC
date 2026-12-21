@@ -1,45 +1,14 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { baseProcedure } from "../main";
+import { roleProcedure } from "../main";
+
+const adminProcedure = roleProcedure("ADMIN");
 import { db } from "~/server/db";
-import jwt from "jsonwebtoken";
-import { env } from "~/server/env";
-import bcrypt from "bcrypt";
-
-// 🚨 VALIDADOR ESTRICTO DE ADMINISTRADOR
-async function verifyAdmin(token: string): Promise<number> {
-  try {
-    const verified = jwt.verify(token, env.JWT_SECRET) as { userId: number };
-    const user = await db.user.findUnique({ where: { id: verified.userId } });
-
-    if (!user) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "User not found" });
-    }
-
-    if (user.role !== "ADMIN") {
-      throw new TRPCError({
-        code: "FORBIDDEN",
-        message:
-          "Acceso denegado. Solo los Administradores pueden ver esta sección.",
-      });
-    }
-
-    return user.id;
-  } catch (error) {
-    if (error instanceof TRPCError) throw error;
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Token inválido o expirado",
-    });
-  }
-}
+import bcryptjs from "bcryptjs";
 
 // 1. Obtener la lista de todos los usuarios
-export const getUsers = baseProcedure
-  .input(z.object({ token: z.string() }))
-  .query(async ({ input }) => {
-    await verifyAdmin(input.token);
-
+export const getUsers = adminProcedure
+  .query(async () => {
     return db.user.findMany({
       select: {
         id: true,
@@ -56,16 +25,15 @@ export const getUsers = baseProcedure
   });
 
 // 2. Actualizar el rol de un usuario
-export const updateUserRole = baseProcedure
+export const updateUserRole = adminProcedure
   .input(
     z.object({
-      token: z.string(),
       userId: z.number(),
       role: z.enum(["APPRAISER", "SUPERVISOR", "ADMIN"]),
     }),
   )
-  .mutation(async ({ input }) => {
-    const adminId = await verifyAdmin(input.token);
+  .mutation(async ({ input, ctx }) => {
+    const adminId = ctx.user.id;
 
     // Evitar que el admin se quite los permisos a sí mismo por accidente
     if (adminId === input.userId) {
@@ -97,21 +65,20 @@ export const updateUserRole = baseProcedure
     return { success: true, role: updatedUser.role };
   });
 
-export const createUser = baseProcedure
+export const createUser = adminProcedure
   .input(
     z.object({
-      token: z.string(),
       name: z.string().min(2, "El nombre es muy corto"),
       email: z.string().email("Correo electrónico inválido"),
       password: z
         .string()
-        .min(6, "La contraseña debe tener al menos 6 caracteres"),
+        .min(8, "La contraseña debe tener al menos 8 caracteres"),
       role: z.enum(["APPRAISER", "SUPERVISOR", "ADMIN"]).default("APPRAISER"),
     }),
   )
-  .mutation(async ({ input }) => {
+  .mutation(async ({ input, ctx }) => {
     // 1. Verificamos que quien pide esto sea un ADMIN
-    const adminId = await verifyAdmin(input.token);
+    const adminId = ctx.user.id;
 
     // 2. Verificamos que el correo no esté registrado ya
     const existingUser = await db.user.findUnique({
@@ -125,7 +92,7 @@ export const createUser = baseProcedure
     }
 
     // 3. Encriptamos la contraseña por seguridad
-    const hashedPassword = await bcrypt.hash(input.password, 10);
+    const hashedPassword = await bcryptjs.hash(input.password, 10);
 
     // 4. Creamos al usuario
     const newUser = await db.user.create({

@@ -2,7 +2,9 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { DashboardLayout } from "~/components/DashboardLayout";
 import { useAuthStore } from "~/stores/auth-store";
 import { useTRPC } from "~/trpc/react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import toast from "react-hot-toast";
+import { FileSpreadsheet } from "lucide-react";
 import {
   FileText,
   TrendingUp,
@@ -25,23 +27,42 @@ export const Route = createFileRoute("/reports/")({
 
 function ReportsPage() {
   const navigate = useNavigate();
-  const { token, isAuthenticated } = useAuthStore();
+  const { isAuthenticated } = useAuthStore();
   const trpc = useTRPC();
   const [statusFilter, setStatusFilter] = useState<"GENERATING" | "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | undefined>(undefined);
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      navigate({ to: "/login" });
+      void navigate({ to: "/login" });
     }
   }, [navigate, isAuthenticated]);
 
   const reportsQuery = useQuery(
     trpc.getReports.queryOptions({
-      token: token!,
       status: statusFilter,
       limit: 50,
       offset: 0,
     })
+  );
+
+  const exportMutation = useMutation(
+    trpc.exportReportsXlsx.mutationOptions({
+      onSuccess: ({ fileName, base64, rows }) => {
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const url = URL.createObjectURL(
+          new Blob([bytes], {
+            type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          }),
+        );
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success(`Exportados ${rows} informes`);
+      },
+      onError: (e) => toast.error(e.message || "No se pudo exportar"),
+    }),
   );
 
   const reports = reportsQuery.data?.reports || [];
@@ -99,13 +120,31 @@ function ReportsPage() {
     <DashboardLayout>
       <div className="p-6 lg:p-8">
         {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900 mb-2">
-            Reportes de Valoración
-          </h1>
-          <p className="text-gray-600">
-            Gestiona todos tus reportes de avalúo generados
-          </p>
+        <div className="mb-8 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+          <div>
+            <h1 className="text-3xl font-bold text-gray-900 mb-2">
+              Reportes de Valoración
+            </h1>
+            <p className="text-gray-600">
+              Gestiona todos tus reportes de avalúo generados
+            </p>
+          </div>
+          <button
+            onClick={() =>
+              exportMutation.mutate({
+                status: statusFilter === "GENERATING" ? undefined : statusFilter,
+              })
+            }
+            disabled={exportMutation.isPending}
+            className="flex items-center gap-2 self-start rounded-lg border border-green-700 px-4 py-2 font-semibold text-green-700 hover:bg-green-50 disabled:opacity-50"
+          >
+            {exportMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-4 w-4" />
+            )}
+            Exportar a Excel
+          </button>
         </div>
 
         {/* Stats Cards */}
@@ -236,7 +275,7 @@ function ReportsPage() {
                 : "No has generado ningún reporte de valoración aún"}
             </p>
             <button
-              onClick={() => navigate({ to: "/properties" })}
+              onClick={() => void navigate({ to: "/properties" })}
               className="bg-gradient-to-r from-blue-600 to-blue-700 text-white px-8 py-3 rounded-lg font-semibold hover:from-blue-700 hover:to-blue-800 transition-all"
             >
               Ver Propiedades
@@ -306,7 +345,7 @@ function ReportsPage() {
                     </div>
                     <div className="flex items-center space-x-2 ml-4">
                       <button
-                        onClick={() => navigate({ to: `/properties/${report.propertyId}` })}
+                        onClick={() => void navigate({ to: `/properties/${report.propertyId}` })}
                         className="flex items-center space-x-2 px-4 py-2 bg-blue-50 text-blue-600 rounded-lg font-semibold hover:bg-blue-100 transition-colors"
                       >
                         <Eye className="w-4 h-4" />
