@@ -13,6 +13,11 @@ export default createApp({
     experimental: {
       asyncContext: true,
     },
+    // Node 22 resuelve los paquetes con la condición "module-sync" cuando se
+    // cargan con require(). Sin incluirla aquí, el rastreo de dependencias de
+    // Nitro no copia esos archivos (p. ej. async-function/require.mjs) y el
+    // servidor falla al arrancar con "Cannot find module".
+    exportConditions: ["module-sync"],
   },
   routers: [
     {

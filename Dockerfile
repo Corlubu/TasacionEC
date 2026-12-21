@@ -1,36 +1,26 @@
-# 1. Usamos una imagen oficial de Node.js ligera pero completa
-FROM node:20-bullseye-slim
+# 1. Imagen oficial de Node.js 22 (LTS) sobre Debian 12 "bookworm".
+#    Antes era node:20-bullseye-slim: Debian 11 y Node 20 ya no tienen soporte
+#    y apt-get fallaba con 404 al descargar paquetes de seguridad.
+FROM node:22-bookworm-slim
 
-# 2. Instalamos OpenSSL (para Prisma) y las librerías gráficas para Playwright
-RUN apt-get update && apt-get install -y \
-    openssl \
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libxkbcommon0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libasound2 \
+# 2. OpenSSL (para Prisma) y certificados raíz. Las librerías gráficas de
+#    Chromium las instala Playwright en el paso 9 (--with-deps).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Establecemos el directorio de trabajo
 WORKDIR /app
 
 # 4. Instalamos pnpm globalmente
-RUN npm install -g pnpm
+RUN npm install -g pnpm@10
 
 # 5. Copiamos los archivos de dependencias y Prisma
 COPY package.json pnpm-lock.yaml* ./
 COPY prisma ./prisma
 
 # 6. Instalamos dependencias IGNORANDO los scripts automáticos (para que tsr no falle)
-RUN pnpm install --ignore-scripts
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # 7. Ahora sí, copiamos el resto de tu código al contenedor (incluyendo src/routes)
 COPY . .
@@ -40,8 +30,8 @@ RUN npx prisma generate
 RUN npx tsr generate
 
 # 9. Descargamos el navegador invisible de Playwright (Chromium)
-RUN npx playwright install chromium
-RUN npx playwright install-deps chromium
+RUN npx playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # 10. Construimos la aplicación.
 # La validación de env.ts necesita valores durante el build. Se pasan SOLO a
