@@ -7,6 +7,7 @@ import {
   httpSubscriptionLink,
   createTRPCClient,
 } from "@trpc/client";
+import { redactingConsole } from "~/trpc/redact";
 import { createTRPCContext } from "@trpc/tanstack-react-query";
 import { useState } from "react";
 import SuperJSON from "superjson";
@@ -40,6 +41,8 @@ export function TRPCReactProvider(props: { children: React.ReactNode }) {
     createTRPCClient<AppRouter>({
       links: [
         loggerLink({
+          // Nunca escribir contraseñas ni tokens en la consola.
+          console: redactingConsole,
           enabled: (op) =>
             process.env.NODE_ENV === "development" ||
             (op.direction === "down" && op.result instanceof Error),
